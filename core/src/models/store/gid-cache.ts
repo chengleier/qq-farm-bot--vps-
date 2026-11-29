@@ -26,10 +26,40 @@ function readKnownFriendGidsCache(accountId: unknown): number[] | null {
                 return data.gids;
             }
         }
-    } catch (e) {
+    } catch {
         // 忽略读取错误
     }
     return null;
+}
+
+/**
+ * 列出缓存目录里所有账号的好友 GID，不依赖 accounts.json 的账号列表。
+ *
+ * 面板可能只挂一个账号，但历史账号落盘的好友缓存依然有比价价值；只按当前账号
+ * 列表读会漏掉这些文件，候选池就退化成「只有本号好友」。单个文件损坏只跳过
+ * 该文件，不影响其它账号。
+ */
+function listAllKnownFriendGidsCaches(): Array<{ accountId: string; gids: number[] }> {
+    const result: Array<{ accountId: string; gids: number[] }> = [];
+    try {
+        const dir = ensureKnownFriendGidsDir();
+        const files = fs.readdirSync(dir).filter((name: string) => /\.json$/i.test(name));
+        for (const file of files) {
+            const accountId = file.replace(/\.json$/i, '');
+            if (!accountId) continue;
+            try {
+                const data = readJsonFile(path.join(dir, file));
+                if (data && Array.isArray(data.gids)) {
+                    result.push({ accountId, gids: data.gids });
+                }
+            } catch {
+                // 单个缓存文件损坏不影响其它账号
+            }
+        }
+    } catch {
+        // 目录读不到就当没有缓存
+    }
+    return result;
 }
 
 function writeKnownFriendGidsCache(accountId: unknown, gids: number[]): void {
@@ -39,7 +69,7 @@ function writeKnownFriendGidsCache(accountId: unknown, gids: number[]): void {
             gids: gids || [],
             updatedAt: Date.now(),
         });
-    } catch (e) {
+    } catch {
         // 忽略写入错误
     }
 }
@@ -49,4 +79,5 @@ module.exports = {
     getKnownFriendGidsCacheFile,
     readKnownFriendGidsCache,
     writeKnownFriendGidsCache,
+    listAllKnownFriendGidsCaches,
 };

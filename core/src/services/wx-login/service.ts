@@ -1,16 +1,20 @@
 import crypto from 'node:crypto';
 import { getNativeWxLoginCode } from './native-protocol';
+import type { WxCredentialCheckpoint, WxCredentialRefreshOptions, WxCredentialRefreshResult, WxCredentialSnapshot } from './types';
+
+const { credentialResponseError } = require('./credential-errors');
 
 const QR_CONNECT_URL = 'https://open.weixin.qq.com/connect/qrconnect';
 const QR_IMAGE_BASE = 'https://open.weixin.qq.com/connect/qrcode/';
 const QR_POLL_URL = 'https://long.open.weixin.qq.com/connect/l/qrconnect';
 const CALLBACK_URL = 'https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth';
 const LOGIN_BUFFER_URL = 'https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth';
-const REFRESH_TOKEN_URL = 'https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_refresh_token_auth';
 const USER_INFO_URL = 'https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_get_user_info';
 const OAUTH_APP_ID = 'wxd44977328b36e647';
 const USER_AGENT = 'Mozilla/5.0';
 const LOGIN_BUFFER_ACCESS_KEY = 'wgrdg373hy26ww2';
+const REFRESH_TOKEN_URL = 'https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_refresh_token_auth';
+const DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS = 7200;
 
 export type ScanStatus = 'waiting' | 'scanned' | 'authorized' | 'cancelled' | 'expired';
 
@@ -23,6 +27,22 @@ export interface WxLoginSession {
     loginBuffer?: string;
     refreshtoken?: string;
     accesstoken?: string;
+    refreshToken?: string;
+    accessToken?: string;
+    loginType?: string;
+    expiresAt?: number;
+    expiresIn?: number;
+    observedAt?: number;
+}
+
+export class WxCredentialRefreshError extends Error {
+    rotatedCredential?: WxCredentialCheckpoint;
+
+    constructor(message: string, rotatedCredential?: WxCredentialCheckpoint) {
+        super(message);
+        this.name = 'WxCredentialRefreshError';
+        this.rotatedCredential = rotatedCredential;
+    }
 }
 
 interface HttpResult {
@@ -80,6 +100,44 @@ function requiredCookie(cookies: Map<string, string>, name: string): string {
     const value = cookies.get(name);
     if (!value) throw new Error(`WeChat OAuth callback did not provide ${name}`);
     return value;
+}
+
+function asRecord(value: unknown): Record<string, any> {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
+}
+
+function positiveSeconds(value: unknown, fallback = DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS): number {
+    const parsed = Number.parseInt(String(value || ''), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function pickLoginBuffer(data: unknown): string {
+    const source = asRecord(data);
+    const snake = asRecord(asRecord(asRecord(source.ext_info).list_s).login_buffer).value;
+    const camel = asRecord(asRecord(asRecord(source.extInfo).listS).loginBuffer).value;
+    const value = (Array.isArray(snake) ? snake[0] : undefined) || (Array.isArray(camel) ? camel[0] : undefined) || '';
+    return typeof value === 'string' ? value : '';
+}
+
+export function getWxCredentialSnapshot(session: WxLoginSession): WxCredentialSnapshot {
+    const openid = String(session?.openid || '').trim();
+    const loginBuffer = String(session?.loginBuffer || '').trim();
+    if (!openid || !loginBuffer) throw new Error('WeChat login credential is incomplete');
+    const expiresIn = positiveSeconds(session.expiresIn);
+    return {
+        openid,
+        loginBuffer,
+        refreshToken: String(session.refreshToken || '').trim(),
+        accessToken: String(session.accessToken || '').trim(),
+        loginType: String(session.loginType || 'WX').trim() || 'WX',
+        expiresAt: Number(session.expiresAt) || Date.now() + expiresIn * 1000,
+        expiresIn,
+        observedAt: Number(session.observedAt) || Date.now(),
+    };
+}
+
+function cookieHeaderValue(value: unknown): string {
+    return String(value || '').replace(/[\r\n;]/g, '');
 }
 
 /**
@@ -163,20 +221,6 @@ async function fetchUserInfo(
     return JSON.parse(response.body.toString('utf8'));
 }
 
-function asRecord(value: any): Record<string, any> {
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-}
-function pickLoginBuffer(data: any): string {
-    return data?.ext_info?.list_s?.login_buffer?.value?.[0]
-        || data?.extInfo?.listS?.loginBuffer?.value?.[0] || '';
-}
-function attachRotatedCredentials(error: any, refreshToken: string, accessToken: string): Error {
-    const next: any = error instanceof Error ? error : new Error(String(error));
-    next.refreshtoken = refreshToken;
-    next.accesstoken = accessToken;
-    return next;
-}
-
 export class WxLoginService {
     async createQrSession(): Promise<{ session: WxLoginSession; qr: Buffer }> {
         const cookies = new Map<string, string>();
@@ -218,7 +262,7 @@ export class WxLoginService {
         throw new Error('Unrecognized WeChat QR polling response');
     }
 
-    async confirm(session: WxLoginSession): Promise<{ openid: string; loginBuffer: string }> {
+    async confirm(session: WxLoginSession): Promise<{ openid: string; loginBuffer: string; credential: WxCredentialSnapshot }> {
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
         const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: 'web' });
         const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies);
@@ -227,6 +271,9 @@ export class WxLoginService {
         const openid = requiredCookie(session.cookies, 'openid');
         const accessToken = requiredCookie(session.cookies, 'accesstoken');
         const refreshToken = session.cookies.get('refreshtoken') || '';
+        const loginType = session.cookies.get('logintype') || 'WX';
+        const expiresIn = positiveSeconds(session.cookies.get('expires_in'));
+        const expiresAt = Date.now() + expiresIn * 1000;
         const payload = JSON.stringify({ extInfo: { listS: { unionid: { value: [openid] }, user_id: { value: [openid] }, access_token: { value: [accessToken] } }, listI: { user_type: { value: [0] } } } });
         const timestamp = String(Date.now());
         const nonce = String(crypto.randomInt(1000, 10000));
@@ -237,8 +284,8 @@ export class WxLoginService {
         });
         if (response.status < 200 || response.status >= 300) throw new Error(`Unable to obtain WeChat login buffer (HTTP ${response.status})`);
         const data = JSON.parse(response.body.toString('utf8'));
-        const loginBuffer = data?.code === 0 ? data?.ext_info?.list_s?.login_buffer?.value?.[0] : '';
-        if (typeof loginBuffer !== 'string' || !loginBuffer) throw new Error('WeChat login buffer response is invalid');
+        const loginBuffer = data?.code === 0 ? pickLoginBuffer(data) : '';
+        if (!loginBuffer) throw credentialResponseError('login_buffer', data);
         let userInfoNickname: string | undefined;
         try {
             const userInfo = await fetchUserInfo(session.cookies, openid, accessToken);
@@ -252,70 +299,126 @@ export class WxLoginService {
         session.loginBuffer = loginBuffer;
         session.refreshtoken = refreshToken;
         session.accesstoken = accessToken;
-        return { openid, loginBuffer };
+        session.refreshToken = refreshToken;
+        session.accessToken = accessToken;
+        session.loginType = loginType;
+        session.expiresIn = expiresIn;
+        session.expiresAt = expiresAt;
+        session.observedAt = Date.now();
+        return { openid, loginBuffer, credential: getWxCredentialSnapshot(session) };
     }
 
-    async issueCode(session: WxLoginSession, appId: string): Promise<string> {
+    async issueCode(session: WxLoginSession | Pick<WxCredentialSnapshot, 'loginBuffer'>, appId: string): Promise<string> {
         if (!session.loginBuffer) throw new Error('WeChat login session has not been confirmed');
         return getNativeWxLoginCode(session.loginBuffer, appId);
     }
 
-    async refreshLoginBuffer(session: Partial<WxLoginSession> & { cookies: Map<string, string> }) {
-        if (!session || !session.openid || !session.refreshtoken)
-            throw new Error("缺少刷新凭证（refreshtoken），请重新扫码登录");
-        // 字段必须 camelCase（refreshTokenRequest：userInfo/openId/refreshToken/accessToken/loginType），
-        // 用 snake_case 服务器解析不到 refreshtoken → code=-109 "RefreshToken empty token"
-        const payload = JSON.stringify({ userInfo: { openId: session.openid, refreshToken: session.refreshtoken, accessToken: session.accesstoken || "", loginType: "WX" } });
-        const timestamp = String(Date.now());
-        const nonce = String(crypto.randomInt(1e3, 1e4));
-        const signature = crypto.createHash("md5").update(`${payload}${timestamp}${LOGIN_BUFFER_ACCESS_KEY}${nonce}`).digest("hex");
-        const response = await request(REFRESH_TOKEN_URL, session.cookies, {
-            method: "POST",
-            body: payload,
-            headers: { "Content-Type": "application/json", "Ual-Access-Businessid": "pc_yyb_auth", "Ual-Access-Timestamp": timestamp, "Ual-Access-Nonce": nonce, "Ual-Access-Signature": signature }
-        });
-        if (response.status < 200 || response.status >= 300)
-            throw new Error(`Unable to refresh WeChat token (HTTP ${response.status})`);
-        const data = asRecord(JSON.parse(response.body.toString("utf8")));
-        if (data.code !== 0)
-            throw new Error(`WeChat token refresh failed: code=${String(data.code)} msg=${String(data.msg)}`);
-        const info = asRecord(data.user_info || data.userInfo);
-        const accessToken = String(info.access_token || info.accessToken || "");
-        const refreshToken = String(info.refresh_token || info.refreshToken || session.refreshtoken);
-        if (!accessToken)
-            throw new Error("WeChat token refresh response missing access_token");
-        // refresh token 为滚动凭证：刷新接口成功后旧 token 已失效，后续 loginBuffer 请求即使失败，
-        // 调用方也必须持久化这里的新 token，避免下一次使用旧 token 永久陷入 40030。
-        session.accesstoken = accessToken;
-        session.refreshtoken = refreshToken;
-        session.cookies.set('openid', session.openid);
-        session.cookies.set('accesstoken', accessToken);
-        session.cookies.set('refreshtoken', refreshToken);
-        // 用新凭证换新 loginBuffer（凭证放 Cookie 头，服务器可能校验）
-        const lbPayload = JSON.stringify({ extInfo: { listS: { unionid: { value: [session.openid] }, user_id: { value: [session.openid] }, access_token: { value: [accessToken] } }, listI: { user_type: { value: [0] } } } });
-        const ts2 = String(Date.now());
-        const nonce2 = String(crypto.randomInt(1e3, 1e4));
-        const sig2 = crypto.createHash("md5").update(`${lbPayload}${ts2}${LOGIN_BUFFER_ACCESS_KEY}${nonce2}`).digest("hex");
-        try {
-            const lbResp = await request(LOGIN_BUFFER_URL, session.cookies, {
-                method: "POST",
-                body: lbPayload,
-                headers: { "Content-Type": "application/json", "Ual-Access-Businessid": "pc_yyb_auth", "Ual-Access-Timestamp": ts2, "Ual-Access-Nonce": nonce2, "Ual-Access-Signature": sig2, "Cookie": `openid=${session.openid}; accesstoken=${accessToken}; refreshtoken=${refreshToken}` }
-            });
-            if (lbResp.status < 200 || lbResp.status >= 300)
-                throw new Error(`Unable to obtain WeChat login buffer (HTTP ${lbResp.status})`);
-            const lbData = asRecord(JSON.parse(lbResp.body.toString("utf8")));
-            const loginBuffer = lbData.code === 0 ? pickLoginBuffer(lbData) : "";
-            if (typeof loginBuffer !== "string" || !loginBuffer) {
-                throw new Error(`WeChat login buffer refresh failed: code=${String(lbData.code ?? "unknown")} msg=${String(lbData.msg || "invalid response")}`);
+    /**
+     * 用持久化 refresh token 滚动长凭据。上游轮换成功后，即使随后换 loginBuffer 失败，
+     * 调用方也必须通过 onCredentialsRefreshed 或 rotatedCredential 保存新 token。
+     */
+    async refreshLoginBuffer(credential: any, options: WxCredentialRefreshOptions = {}): Promise<any> {
+        if (credential?.refreshtoken && !credential.refreshToken) {
+            try {
+                const result = await this.refreshCredential({ ...credential,
+                    refreshToken: credential.refreshtoken, accessToken: credential.accesstoken || '',
+                }, options);
+                return { loginBuffer: result.loginBuffer,
+                    refreshtoken: result.refreshToken, accesstoken: result.accessToken };
+            } catch (error: any) {
+                if (error.rotatedCredential) {
+                    error.refreshtoken = error.rotatedCredential.refreshToken;
+                    error.accesstoken = error.rotatedCredential.accessToken;
+                }
+                throw error;
             }
-            session.loginBuffer = loginBuffer;
-            return { loginBuffer, refreshtoken: refreshToken, accesstoken: accessToken };
         }
-        catch (error: any) {
-            throw attachRotatedCredentials(error, refreshToken, accessToken);
+        return this.refreshCredential(credential, options);
+    }
+
+    private async refreshCredential(credential: WxCredentialSnapshot, options: WxCredentialRefreshOptions = {}): Promise<WxCredentialRefreshResult> {
+        const openid = String(credential?.openid || '').trim();
+        const refreshToken = String(credential?.refreshToken || '').trim();
+        if (!openid || !refreshToken) throw new Error('缺少刷新凭证（refreshtoken），请重新扫码登录');
+        const accessToken = String(credential?.accessToken || '').trim();
+        const loginType = String(credential?.loginType || 'WX').trim() || 'WX';
+        const refreshCookies = new Map<string, string>();
+        const payload = JSON.stringify({
+            userInfo: { openId: openid, refreshToken, accessToken, loginType },
+        });
+        const timestamp = String(Date.now());
+        const nonce = String(crypto.randomInt(1000, 10000));
+        const signature = crypto.createHash('md5').update(`${payload}${timestamp}${LOGIN_BUFFER_ACCESS_KEY}${nonce}`).digest('hex');
+        const response = await request(REFRESH_TOKEN_URL, refreshCookies, {
+            method: 'POST', body: payload,
+            headers: {
+                'Content-Type': 'application/json',
+                'Ual-Access-Businessid': 'pc_yyb_auth',
+                'Ual-Access-Timestamp': timestamp,
+                'Ual-Access-Nonce': nonce,
+                'Ual-Access-Signature': signature,
+                'Cookie': `openid=${cookieHeaderValue(openid)}; accesstoken=${cookieHeaderValue(accessToken)}; refreshtoken=${cookieHeaderValue(refreshToken)}`,
+            },
+        });
+        if (response.status < 200 || response.status >= 300) throw new Error(`Unable to refresh WeChat token (HTTP ${response.status})`);
+        const data = asRecord(JSON.parse(response.body.toString('utf8')));
+        if (data.code !== 0) throw credentialResponseError('refresh_token', data);
+        const info = asRecord(data.user_info || data.userInfo || asRecord(data.data).user_info || asRecord(data.data).userInfo);
+        const nextAccessToken = String(info.access_token || info.accessToken || info.accesstoken || '');
+        const nextRefreshToken = String(info.refresh_token || info.refreshToken || info.refreshtoken || refreshToken);
+        if (!nextAccessToken) throw new Error('WeChat refresh_token failed: response missing access_token');
+        // 上游可能把 expires_in 报成 0/空串：只在取到正数时采用，且必须优先同级 expiresIn，
+        // 否则 0 会被 || 吞掉后错误地沿用更长的旧有效期。
+        const rawExpiresIn = info.expires_in ?? info.expiresIn;
+        const reportedExpiresIn = Number.parseInt(String(rawExpiresIn ?? ''), 10);
+        const expiresIn = Number.isFinite(reportedExpiresIn) && reportedExpiresIn > 0
+            ? reportedExpiresIn
+            : positiveSeconds(credential.expiresIn);
+        const expiresAt = Date.now() + expiresIn * 1000;
+        const checkpoint: WxCredentialCheckpoint = {
+            openid,
+            loginBuffer: String(credential.loginBuffer || ''),
+            refreshToken: nextRefreshToken,
+            accessToken: nextAccessToken,
+            loginType,
+            expiresAt,
+            expiresIn,
+            observedAt: Date.now(),
+            rotated: nextRefreshToken !== refreshToken || nextAccessToken !== accessToken,
+        };
+        if (typeof options.onCredentialsRefreshed === 'function') {
+            await options.onCredentialsRefreshed(checkpoint);
+        }
+        if (typeof options.shouldContinue === 'function' && !options.shouldContinue()) {
+            throw new WxCredentialRefreshError('微信凭证刷新已取消', checkpoint);
+        }
+        const lbPayload = JSON.stringify({ extInfo: { listS: { unionid: { value: [openid] }, user_id: { value: [openid] }, access_token: { value: [nextAccessToken] } }, listI: { user_type: { value: [0] } } } });
+        const ts2 = String(Date.now());
+        const nonce2 = String(crypto.randomInt(1000, 10000));
+        const sig2 = crypto.createHash('md5').update(`${lbPayload}${ts2}${LOGIN_BUFFER_ACCESS_KEY}${nonce2}`).digest('hex');
+        try {
+            const lbCookies = new Map<string, string>();
+            const lbResponse = await request(LOGIN_BUFFER_URL, lbCookies, {
+                method: 'POST', body: lbPayload,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Ual-Access-Businessid': 'pc_yyb_auth',
+                    'Ual-Access-Timestamp': ts2,
+                    'Ual-Access-Nonce': nonce2,
+                    'Ual-Access-Signature': sig2,
+                    'Cookie': `openid=${cookieHeaderValue(openid)}; accesstoken=${cookieHeaderValue(nextAccessToken)}; refreshtoken=${cookieHeaderValue(nextRefreshToken)}`,
+                },
+            });
+            if (lbResponse.status < 200 || lbResponse.status >= 300) throw new Error(`Unable to obtain WeChat login buffer (HTTP ${lbResponse.status})`);
+            const lbData = asRecord(JSON.parse(lbResponse.body.toString('utf8')));
+            const loginBuffer = lbData.code === 0 ? pickLoginBuffer(lbData) : '';
+            if (!loginBuffer) throw credentialResponseError('login_buffer', lbData);
+            return { ...checkpoint, loginBuffer, rotated: checkpoint.rotated };
+        } catch (error: any) {
+            throw new WxCredentialRefreshError(String(error?.message || 'Unable to refresh WeChat login buffer'), checkpoint);
         }
     }
+
     destroy(session: WxLoginSession): void {
         session.cookies.clear();
         session.oauthCode = undefined;
@@ -324,5 +427,11 @@ export class WxLoginService {
         session.loginBuffer = undefined;
         session.refreshtoken = undefined;
         session.accesstoken = undefined;
+        session.refreshToken = undefined;
+        session.accessToken = undefined;
+        session.loginType = undefined;
+        session.expiresAt = undefined;
+        session.expiresIn = undefined;
+        session.observedAt = undefined;
     }
 }

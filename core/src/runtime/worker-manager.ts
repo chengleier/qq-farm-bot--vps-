@@ -12,6 +12,11 @@ const DEFAULT_API_CALL_TIMEOUT_MS = 10000;
 const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     getMapleMarket: 60000,
     operateMapleMarket: 90000,
+    scanYishuHuanfuFriendShops: 180000,
+    getCurrentYishuHuanfuActivity: 60000,
+    sellYishuHuanfuSweetPotato: 90000,
+    exchangeYishuHuanfuGoods: 90000,
+    shareYishuHuanfuShop: 90000,
     getPetDiary: 90000,
     operatePetDiary: 180000,
     getPetDiaryRecords: 30000,

@@ -1,79 +1,115 @@
 <script setup lang="ts">
-import { NTab } from 'naive-ui/es/tabs'
-import { ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { computed, ref } from 'vue'
 import BagPanel from '@/components/BagPanel.vue'
 import FarmPanel from '@/components/FarmPanel.vue'
-import PageTabs from '@/components/PageTabs.vue'
-import PetPanel from '@/components/PetPanel.vue'
+import RanchAnimalsPanel from '@/components/ranch/RanchAnimalsPanel.vue'
+import RanchBagPanel from '@/components/ranch/RanchBagPanel.vue'
+import RanchFacilitiesPanel from '@/components/ranch/RanchFacilitiesPanel.vue'
+import RanchSceneHost from '@/components/ranch/RanchSceneHost.vue'
+import RanchTasksPanel from '@/components/ranch/RanchTasksPanel.vue'
 import TaskPanel from '@/components/TaskPanel.vue'
+import { useSceneStore } from '@/stores/scene'
 
-type PersonalTab = 'farm' | 'pet' | 'bag' | 'task'
+const sceneStore = useSceneStore()
+const { scene } = storeToRefs(sceneStore)
 
-const currentTab = ref<PersonalTab>('farm')
+type FarmTab = 'farm' | 'bag' | 'task'
+type RanchTab = 'animals' | 'facilities' | 'bag' | 'tasks'
 
-const tabPanels: Record<PersonalTab, any> = {
-  farm: FarmPanel,
-  pet: PetPanel,
-  bag: BagPanel,
-  task: TaskPanel,
+const FARM_TABS: Array<{ value: FarmTab, label: string, icon: string }> = [
+  { value: 'farm', label: '我的农场', icon: 'i-carbon-sprout' },
+  { value: 'bag', label: '我的背包', icon: 'i-carbon-box' },
+  { value: 'task', label: '我的任务', icon: 'i-carbon-task' },
+]
+
+/**
+ * 个人页在两个场景里是两套内容：农场看地块、背包和任务，牧场看栏舍、设施、牧场背包和牧场任务。
+ * 菜单里不再单列「牧场」入口，顶部栏切场景时这一页连同菜单一起换，避免同一个子系统长两份页面。
+ */
+const RANCH_TAB_META: Record<RanchTab, { label: string, icon: string }> = {
+  animals: { label: '我的牧场', icon: 'i-carbon-wheat' },
+  facilities: { label: '牧场设施', icon: 'i-carbon-building' },
+  bag: { label: '我的背包', icon: 'i-carbon-box' },
+  tasks: { label: '我的任务', icon: 'i-carbon-task' },
 }
 
-const visitedTabs = ref<PersonalTab[]>(['farm'])
+const RANCH_TABS = (['animals', 'facilities', 'bag', 'tasks'] as const)
+  .map(value => ({ value, ...RANCH_TAB_META[value] }))
 
-watch(currentTab, (tab) => {
-  if (!visitedTabs.value.includes(tab))
-    visitedTabs.value.push(tab)
-})
+const farmTab = ref<FarmTab>('farm')
+const ranchTab = ref<RanchTab>('animals')
+
+const tabs = computed(() => (scene.value === 'ranch' ? RANCH_TABS : FARM_TABS))
+const activeTab = computed(() => (scene.value === 'ranch' ? ranchTab.value : farmTab.value))
+const ranchMeta = computed(() => RANCH_TAB_META[ranchTab.value])
+
+function selectTab(value: string) {
+  if (scene.value === 'ranch')
+    ranchTab.value = value as RanchTab
+  else
+    farmTab.value = value as FarmTab
+}
 </script>
 
 <template>
-  <div class="page-stack flex flex-col">
-    <PageTabs v-model:value="currentTab" animated>
-      <NTab name="farm">
-        <span class="inline-flex items-center gap-2"><span class="i-carbon-sprout" />我的农场</span>
-      </NTab>
-      <NTab name="pet">
-        <span class="inline-flex items-center gap-2"><span class="i-carbon-dog-walker" />宠物</span>
-      </NTab>
-      <NTab name="bag">
-        <span class="inline-flex items-center gap-2"><span class="i-carbon-box" />我的背包</span>
-      </NTab>
-      <NTab name="task">
-        <span class="inline-flex items-center gap-2"><span class="i-carbon-task" />我的任务</span>
-      </NTab>
-    </PageTabs>
-
-    <div class="min-w-0">
-      <div v-for="tab in visitedTabs" v-show="tab === currentTab" :key="tab">
-        <component :is="tabPanels[tab]" />
+  <div class="h-full flex flex-col p-4">
+    <div class="mb-4 flex-none">
+      <div class="flex flex-wrap space-x-2">
+        <button
+          v-for="tab in tabs"
+          :key="tab.value"
+          class="rounded-lg px-4 py-2 font-medium transition-colors"
+          :class="activeTab === tab.value
+            ? 'text-white shadow-md'
+            : 'bg-white text-gray-600 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'"
+          :style="activeTab === tab.value ? { backgroundColor: 'var(--theme-primary)' } : {}"
+          @click="selectTab(tab.value)"
+        >
+          <div class="flex items-center space-x-2">
+            <div :class="tab.icon" class="text-lg" />
+            <span>{{ tab.label }}</span>
+          </div>
+        </button>
       </div>
+    </div>
+
+    <div class="min-h-0 flex-1 overflow-hidden overflow-y-auto">
+      <Transition
+        mode="out-in"
+        enter-active-class="transition duration-200 ease-out"
+        enter-from-class="transform opacity-0 scale-95"
+        enter-to-class="transform opacity-100 scale-100"
+        leave-active-class="transition duration-150 ease-in"
+        leave-from-class="transform opacity-100 scale-100"
+        leave-to-class="transform opacity-0 scale-95"
+      >
+        <RanchSceneHost
+          v-if="scene === 'ranch'"
+          key="ranch"
+          :view="ranchTab"
+          :title="ranchMeta.label"
+          :icon="ranchMeta.icon"
+        >
+          <template #default="{ state, onRequest, onDirect, refresh, activeView }">
+            <RanchAnimalsPanel
+              v-if="activeView === 'animals'"
+              :state="state"
+              @request="onRequest"
+              @direct="onDirect"
+              @refresh="refresh()"
+            />
+            <RanchFacilitiesPanel v-else-if="activeView === 'facilities'" :state="state" @request="onRequest" />
+            <RanchBagPanel v-else-if="activeView === 'bag'" :state="state" @request="onRequest" />
+            <RanchTasksPanel v-else-if="activeView === 'tasks'" :state="state" @request="onRequest" />
+          </template>
+        </RanchSceneHost>
+        <component
+          :is="farmTab === 'farm' ? FarmPanel : (farmTab === 'bag' ? BagPanel : TaskPanel)"
+          v-else
+          key="farm"
+        />
+      </Transition>
     </div>
   </div>
 </template>
-
-<style scoped>
-/* 个人页的面板随页面整体滚动：Tab 吸顶，面板工具栏在桌面端吸在 Tab 下方（.panel-sticky），
-   手机端随内容滚走，列表获得接近整屏的阅读区域。 */
-:deep(.personal-panel) {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 16px;
-}
-
-:deep(.personal-panel__card) {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-:deep(.personal-panel__scroll) {
-  min-width: 0;
-}
-
-@media (max-width: 640px) {
-  :deep(.personal-panel) {
-    gap: 12px;
-  }
-}
-</style>

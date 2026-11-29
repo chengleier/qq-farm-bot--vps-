@@ -23,7 +23,7 @@
         "src/session/**", "src/proto/**", "src/gameConfig/**", "src/utils/*.wasm",
         "src/utils/{client-profile,crypto-wasm,gateway-token,keepalive-policy,low-priority-gate,network,proto,request-context,request-pressure,request-priority,tsdk-runtime,utils}.ts",
         "src/config/{config,gameConfig,runtime-paths,sell-conditions}.ts",
-        "src/services/{ace,level-forecast,logger,scheduler,stats,status}.ts",
+        "src/services/{ace,currency-ledger,json-db,ledger-store,level-forecast,logger,scheduler,stats,status}.ts",
         "tsconfig.json", "$TURBO_ROOT$/tools/record-build.cjs"
       ],
       "outputs": ["dist/host-fingerprint"]

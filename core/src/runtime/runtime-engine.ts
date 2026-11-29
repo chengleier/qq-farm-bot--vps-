@@ -121,7 +121,12 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         buildConfigSnapshotForAccount,
         broadcastGameConfigReload,
         startWorker: autoCodeRefresh.startAccount,
-        stopWorker: async (account: any) => { autoCodeRefresh.stopAccount(String(account.id)); await stopAccountWorker(account); },
+        stopWorker: async (accountRef: any) => {
+            const id = String(typeof accountRef === 'object' ? accountRef.id : accountRef);
+            autoCodeRefresh.stopAccount(id);
+            const account = store.getAccounts().accounts.find((entry: any) => String(entry.id) === id);
+            if (account) await stopAccountWorker(account);
+        },
         restartWorker: autoCodeRefresh.restartAccount,
         rescheduleAutoCodeRefresh: autoCodeRefresh.rescheduleAccount,
         refreshAccountCode: autoCodeRefresh.refreshAccountCode,
@@ -158,7 +163,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
     }
 
     async function startAllAccounts(): Promise<void> {
-        const accounts = (store.getAccounts().accounts || []);
+        const accounts = (store.getAccounts().accounts || []).filter((account: any) => account.autoStart !== false);
         if (accounts.length > 0) {
             log('系统', `发现 ${accounts.length} 个账号，正在启动...`);
             for (const acc of accounts) await autoCodeRefresh.startAccount(acc);
@@ -187,7 +192,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
                 const session = findAccountSession(sessions, account);
                 if (session) {
                     if (startWorker(account, session.sessionId)) autoCodeRefresh.adoptAccount(account);
-                } else if (shouldAutoStartAccounts) {
+                } else if (shouldAutoStartAccounts && account.autoStart !== false) {
                     await autoCodeRefresh.startAccount(account);
                 }
             }

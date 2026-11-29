@@ -17,11 +17,14 @@ const { performDailyMonthCardGift, getMonthCardDailyState } = require('../servic
 const { performDailyVipGift, getVipDailyState } = require('../services/qqvip');
 const { runExclusiveAutomationTask } = require('../services/automation-lock');
 const ranchAutomation = require('../services/ranch/automation');
+const illustratedAutomation = require('../services/illustrated-automation');
 const { isRanchMarketEnabled, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../config/ranch-automation');
 const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
+const { startYishuTimer } = require('../services/yishuhuanfu-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
+const { ATTRIBUTION_LOGIN_SYNC, observeBalance: observeLedgerBalance } = require('../services/currency-ledger');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
 const { cleanupTaskSystem, checkAndClaimTasks, getTaskClaimDailyState, getTaskDailyStateLikeApp, getGrowthTaskStateLikeApp } = require('../services/task');
@@ -137,11 +140,13 @@ function ranchNextRunAt(): number {
     // 首轮农场和好友巡查先完成；长好友轮次的访问间隔也不插入场景切换。
     if (!unifiedSchedulerRunning || ranchRoutineQueued || farmTaskRunning || friendTaskRunning
         || !initialFarmCheckDone || !initialFriendCheckDone) return Infinity;
-    const state = ranchAutomation.getRoutineState();
-    return Math.max(state.nextCheckAt, ranchDeferredUntil);
+    // doneToday 现在也覆盖「互动次数已用完、等次日重置」的情况，
+    // 此时 nextCheckAt 就是重置时间，不能再直接返回 Infinity，否则第二天不会自己醒来。
+    return Math.max(ranchAutomation.getRoutineState().nextCheckAt, ranchDeferredUntil);
 }
 
 function wakeRanchMarketExchange({ id }: { id: 7002 | 1008 }): void {
+    // 便便与松果拆成独立开关后按到账币种分别判断；旧总开关只作为兜底。
     if (!loginReady) return;
     const auto = getAutomation();
     if ((auto[RANCH_MARKET_SWITCH_BY_CURRENCY[id]] ?? auto.ranch_market_organic) !== true) return;
@@ -154,10 +159,12 @@ function onRanchMarketVisitChanged(rotation: any): void {
     if (ranchAutomation.noteMarketVisit(rotation)) scheduleUnifiedNextTick();
 }
 
+// 图鉴奖励红点：普通图鉴的可领状态变化时补排一次巡检。
 function onRanchBookReward(kind: 'normal' | 'giant', available: boolean): void {
     if (ranchAutomation.noteBookReward(kind, available) && loginReady && getAutomation().ranch_illustrated) scheduleUnifiedNextTick();
 }
 
+// 设施变更通知：只有开启一级棚激活时才关心，未开启直接丢弃避免无谓唤醒。
 function onRanchFacilitiesChanged(facilities: any[]): void {
     if (!loginReady || !getAutomation().ranch_activate_shed) return;
     if (ranchAutomation.noteRanchFacilities(facilities)) scheduleUnifiedNextTick();
@@ -192,6 +199,21 @@ function runRanchRoutine(detached = false): Promise<void> {
     });
 }
 const workerScheduler = createScheduler('worker');
+let illustratedRoutineQueued = false;
+
+// 农场图鉴没有可靠的奖励推送：挂在 30 秒例程里按账号节流，每五分钟核对一次。
+function queueIllustratedRoutine(): void {
+    if (illustratedRoutineQueued || !illustratedAutomation.isDue()) return;
+    const generation = runtimeGeneration;
+    illustratedRoutineQueued = true;
+    runExclusiveAutomationTask('illustrated_rewards', async () => {
+        if (!loginReady || generation !== runtimeGeneration || !isGatewayIdleForLowPriority(getGatewayLoad())) return;
+        await runWithRequestClass('friend', () => illustratedAutomation.run({
+            canContinue: () => loginReady && generation === runtimeGeneration,
+        }));
+    }).catch((cause: any) => logWarn('图鉴', `自动领奖检查失败：${cause.message}`))
+        .finally(() => { illustratedRoutineQueued = false; });
+}
 
 async function runDailyRoutines(force: boolean = false): Promise<void> {
     if (!loginReady) return;
@@ -218,6 +240,8 @@ function startDailyRoutineTimer(runImmediately: boolean = true): void {
     if (runImmediately) runExclusiveAutomationTask('daily_routines', () => runDailyRoutines(true)).catch(() => null);
     workerScheduler.setIntervalTask('daily_routine_interval', 30 * 1000, () => {
         if (!loginReady) return;
+        // 图鉴按自己的五分钟节流，不受「今天日常已跑过」影响。
+        queueIllustratedRoutine();
         const today = getSystemDateKey();
         if (today === lastDailyRunDate) {
             const email = getEmailDailyState();
@@ -511,6 +535,7 @@ function startBusinessLoops(): void {
     startUnifiedScheduler();
     startDailyRoutineTimer(false);
     startMysteryShopTimer();
+    startYishuTimer(workerScheduler, () => loginReady);
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -534,9 +559,13 @@ function startMysteryShopTimer(): void {
     } = require('../services/mystery-shop-auto');
     stopMysteryShopTimer();
     if (!loginReady || !isMysteryShopWatchEnabled(getAutomation())) return;
+    // runImmediately: 定时器默认要等满一个完整间隔(2h)才首次执行，
+    // 且每次保存配置都会 stop+start 重置倒计时 —— 导致用户刚打开自动购买开关后，
+    // 商人可能已过期后端都还没检查过一次。改为注册后立即检查一次。
+    // 检查走 runExclusiveAutomationTask 串行队列，不会与农场/好友任务并发。
     workerScheduler.setIntervalTask('mystery_shop_interval', AUTO_BUY_CHECK_INTERVAL_MS, () => {
         runExclusiveAutomationTask('mystery_shop', runMysteryShopTick).catch(() => null);
-    });
+    }, { runImmediately: true });
 }
 
 function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
@@ -566,8 +595,9 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
     const appliedSnapshot = applyConfigSnapshot(snapshot || {}, { persist: false, accountId });
     configureEmailClaim({ hour: appliedSnapshot.emailClaimHour, accountId });
     const nextRanchAuto = getAutomation();
-    const ranchChanged = Object.keys(nextRanchAuto).some(key => key.startsWith('ranch_')
-        && JSON.stringify(nextRanchAuto[key]) !== JSON.stringify(prevAuto[key]));
+    // 幼崽优先顺序是数组，直接 !== 永远为真，改用值比较避免每次下发都重置调度。
+    const ranchChanged = Object.keys(nextRanchAuto).some((key: string) => key.startsWith('ranch_')
+        && JSON.stringify((nextRanchAuto as any)[key]) !== JSON.stringify((prevAuto as any)[key]));
     if (ranchChanged) ranchAutomation.resetSchedule();
     if (rev > appliedConfigRevision) appliedConfigRevision = rev;
 
@@ -608,6 +638,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             }
 
             startMysteryShopTimer();
+            startYishuTimer(workerScheduler, () => loginReady);
         }
     }
 
@@ -712,6 +743,7 @@ async function startBot(config: any): Promise<void> {
     const onLoginSuccess = async (): Promise<void> => {
         if (!canContinueLogin() || loginReady) return;
         loginReady = true;
+        // 每次登录都重新排队一次集市检查：轮次状态属于本次会话，不能沿用上次连接的判断。
         ranchAutomation.resetSchedule();
         if (onSellGain) {
             networkEvents.off('sell', onSellGain);
@@ -744,6 +776,10 @@ async function startBot(config: any): Promise<void> {
         networkEvents.on('ranchMarketStockReady', wakeRanchMarketExchange);
         networkEvents.off('ranchMarketVisitChanged', onRanchMarketVisitChanged);
         networkEvents.on('ranchMarketVisitChanged', onRanchMarketVisitChanged);
+        networkEvents.off('ranchBookReward', onRanchBookReward);
+        networkEvents.on('ranchBookReward', onRanchBookReward);
+        networkEvents.off('ranchFacilitiesChanged', onRanchFacilitiesChanged);
+        networkEvents.on('ranchFacilitiesChanged', onRanchFacilitiesChanged);
 
         if (onDogSkillGiftPending) {
             networkEvents.off('dogSkillGiftPending', onDogSkillGiftPending);
@@ -763,6 +799,7 @@ async function startBot(config: any): Promise<void> {
         if (!canContinueLogin()) return;
 
         // 登录后只拉一次背包，同时初始化点券（1002）和金豆豆（1005）
+        let loginBagLoaded = false;
         try {
             const bagReply = await runExclusiveAutomationTask('login_bag_init', getBag);
             const items = getBagItems(bagReply);
@@ -779,6 +816,7 @@ async function startBot(config: any): Promise<void> {
             const state = getUserState();
             state.coupon = Math.max(0, coupon);
             state.goldBean = Math.max(0, goldBean);
+            loginBagLoaded = true;
         } catch {
             // ignore
         }
@@ -787,6 +825,16 @@ async function startBot(config: any): Promise<void> {
         const accountId = process.env.FARM_ACCOUNT_ID || '';
         initStatsWithPersistence(accountId, Number(latest.gold || 0), Number(latest.exp || 0), Number(latest.coupon || 0));
         if (!canContinueLogin()) return;
+        // 货币流水：用登录时的权威余额校准。与上次运行保存的余额不同的部分记为「登录校准」，
+        // 即离线期间（例如手机上操作）的变化；背包拉取失败时点券/金豆不可信，留给后续推送校准。
+        if (accountId) {
+            observeLedgerBalance(accountId, 'gold', Number(latest.gold || 0), ATTRIBUTION_LOGIN_SYNC);
+            if (loginBagLoaded) {
+                observeLedgerBalance(accountId, 'coupon', Number(latest.coupon || 0), ATTRIBUTION_LOGIN_SYNC);
+                observeLedgerBalance(accountId, 'goldBean', Number(latest.goldBean || 0), ATTRIBUTION_LOGIN_SYNC);
+            }
+        }
+
         if (config.sessionId) {
             startBusinessLoops();
             syncStatus();
@@ -1253,6 +1301,45 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'operateAutumnActivity':
                     result = await require('../services/autumn-activities').operateAutumnActivity(args[0], args[1], args[2]);
+                    break;
+                case 'getCurrentYishuHuanfuActivity':
+                    result = await require('../services/activity-center').getCurrentYishuHuanfuActivity();
+                    break;
+                case 'queryYishuHuanfuCatalog':
+                    result = await require('../services/activity-center').queryYishuHuanfuCatalog();
+                    break;
+                case 'queryYishuHuanfuRecords':
+                    result = await require('../services/activity-center').queryYishuHuanfuRecords();
+                    break;
+                case 'claimYishuHuanfuCommission':
+                    result = await require('../services/activity-center').claimYishuHuanfuCommission();
+                    break;
+                case 'claimYishuHuanfuSeeds':
+                    result = await require('../services/activity-center').claimYishuHuanfuSeeds();
+                    break;
+                case 'sellYishuHuanfuSweetPotato':
+                    result = await require('../services/activity-center').sellYishuHuanfuSweetPotato(args[0], args[1]);
+                    break;
+                case 'queryYishuHuanfuShop':
+                    result = await require('../services/activity-center').queryYishuHuanfuShop(args[0]);
+                    break;
+                case 'scanYishuHuanfuFriendShops':
+                    result = await require('../services/activity-center').scanYishuHuanfuFriendShops(args[0]);
+                    break;
+                case 'exchangeYishuHuanfuGoods':
+                    result = await require('../services/activity-center').exchangeYishuHuanfuGoods(args[0], args[1]);
+                    break;
+                case 'refreshYishuHuanfuQuote':
+                    result = await require('../services/activity-center').refreshYishuHuanfuQuote();
+                    break;
+                case 'shareYishuHuanfuShop':
+                    result = await require('../services/activity-center').shareYishuHuanfuShop();
+                    break;
+                case 'importYishuHuanfuShareKey':
+                    result = await require('../services/activity-center').importYishuHuanfuShareKey(args[0], args[1]);
+                    break;
+                case 'forgetYishuHuanfuShareKey':
+                    result = await require('../services/activity-center').forgetYishuHuanfuShareKey(args[0]);
                     break;
                 case 'getPropsShop':
                     result = await require('../services/commerce').getPropsShop();

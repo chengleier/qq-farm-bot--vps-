@@ -1,17 +1,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { createRequire } = require('node:module');
 const vm = require('node:vm');
 const test = require('node:test');
 
 function emailHarness(t) {
-    const dataRoot = path.resolve(__dirname, '../data');
-    fs.mkdirSync(dataRoot, { recursive: true });
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-farm-email-'));
     const dir = fs.mkdtempSync(path.join(dataRoot, 'test-email-'));
     t.after(() => {
         assert.equal(path.dirname(dir), dataRoot);
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dataRoot, { recursive: true, force: true });
     });
     const clock = { now: Date.parse('2026-11-09T01:59:59Z'), failLists: false, failWrite: false, emails: { 1: [], 2: [] }, interruptClaim: false };
     const methods = [];
@@ -218,6 +218,8 @@ test('上游 Worker 的登录与跨日强制任务遵守邮箱时刻，同日整
         '../services/monthcard': { performDailyMonthCardGift: noop },
         '../services/mall': { buyFreeGifts: noop },
         '../services/qqvip': { performDailyVipGift: noop },
+        '../services/ranch/automation': { getRoutineState: () => ({ doneToday: true, nextCheckAt: 0 }), run: async () => {} },
+        '../services/illustrated-automation': { isDue: () => false, run: async () => {} },
         '../utils/utils': { ...h.utils, setLogHook: noop },
     };
     const worker = vm.runInNewContext(`${fs.readFileSync(filename, 'utf8')}\n;({
@@ -225,7 +227,7 @@ test('上游 Worker 的登录与跨日强制任务遵守邮箱时刻，同日整
         start() { loginReady = true; startDailyRoutineTimer(); },
     })`, {
         exports: {}, Date: h.ClockDate,
-        process: { env: { FARM_ACCOUNT_ID: 'worker' }, send: noop, on: noop },
+        process: { env: { FARM_ACCOUNT_ID: 'worker' }, send: noop, on: noop, once: noop },
         require: name => modules[name] || {},
     }, { filename });
     const flush = () => new Promise(resolve => setImmediate(resolve));

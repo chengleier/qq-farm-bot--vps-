@@ -63,7 +63,10 @@ test('scan -> one-use credential ticket -> persisted account -> settings and red
         const response = await request(`/api/wx-login/tasks/${id}/code`, {});
         assert.equal(response.ok, true);
         for (const key of ['loginBuffer', 'refreshtoken', 'accesstoken']) assert.equal(response.data[key], undefined);
-        assert.equal((await request(`/api/wx-login/tasks/${id}/status`)).status, 404);
+        assert.equal((await request(`/api/wx-login/tasks/${id}/status`)).data.status, 'completed');
+        const repeated = await request(`/api/wx-login/tasks/${id}/code`, {});
+        assert.equal(repeated.data.code, response.data.code);
+        assert.equal(repeated.data.wxCredentialTicket, response.data.wxCredentialTicket);
         return response.data;
     }
     try {

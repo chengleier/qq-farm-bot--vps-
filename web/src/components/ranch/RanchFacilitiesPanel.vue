@@ -1,356 +1,247 @@
 <script setup lang="ts">
-import { NButton } from 'naive-ui/es/button'
-import { storeToRefs } from 'pinia'
+import type { RanchFacility, RanchRequest, RanchState } from '@/utils/ranch'
 import { computed, ref } from 'vue'
-import { formatCount, formatDuration, RANCH_IMAGE, sortFacilities, useRanchActions, useRanchClock, useRanchLoader } from '@/components/ranch/ranch-shared'
-import RanchAmountDialog from '@/components/ranch/RanchAmountDialog.vue'
-import RanchGate from '@/components/ranch/RanchGate.vue'
-import { useRanchStore } from '@/stores/ranch'
+import BaseButton from '@/components/ui/BaseButton.vue'
+import BaseInput from '@/components/ui/BaseInput.vue'
+import { formatQuantity, formatSeconds, grassRoom, itemListLine } from '@/utils/ranch'
 
-const { state, loading } = storeToRefs(useRanchStore())
-const { refresh } = useRanchLoader('facilities')
-const { disabled, request } = useRanchActions()
-const { serverNow, remainingSeconds } = useRanchClock()
+const props = defineProps<{ state: RanchState | null }>()
 
-const facilities = computed<any[]>(() => sortFacilities(state.value?.facilities || []))
-const grass = computed(() => Number(state.value?.grass) || 0)
-const hourglass = computed(() => Number(state.value?.hourglassSeconds) || 0)
-const grassTarget = ref<any>(null)
+const emit = defineEmits<{ request: [payload: RanchRequest] }>()
 
-function kind(f: any) {
-  return f.feed ? { icon: 'i-carbon-wheat', label: '饲料' } : f.ranch ? { icon: 'i-carbon-home', label: '饲养' } : { icon: 'i-carbon-building', label: '设施' }
-}
-function meter(f: any) {
-  if (f.ranch)
-    return { label: '动物', value: `${f.ranch.count} / ${f.ranch.capacity}`, percent: f.ranch.capacity ? f.ranch.count / f.ranch.capacity * 100 : 0 }
-  if (f.feed)
-    return { label: '牧草', value: `${f.feed.count} / ${f.capacity}`, percent: f.capacity ? f.feed.count / f.capacity * 100 : 0 }
-  return { label: '容量', value: String(f.capacity), percent: 0 }
-}
-function upgradeDone(f: any) {
-  const end = Number(f.upgradeEndTime)
-  return f.upgradeState === 2 || end * (end < 1e11 ? 1000 : 1) <= serverNow.value
-}
-function accelerate(f: any) {
-  const seconds = Math.min(hourglass.value, remainingSeconds(f.upgradeEndTime))
-  if (seconds > 0)
-    void request('speedUpUpgrade', { facilityId: f.id, seconds })
+const grassInputs = ref<Record<string, string>>({})
+
+/** 沙漏（1006）剩余秒数；未下发时为 null，此时不显示加速入口。 */
+const hourglass = computed(() => props.state?.hourglassSeconds ?? null)
+
+function facilities() {
+  return props.state?.facilities || []
 }
 
-function submitGrass(count: number) {
-  const f = grassTarget.value
-  grassTarget.value = null
-  if (f)
-    void request('addGrass', { facilityId: f.id, count })
+function grassDefault(facility: RanchFacility) {
+  const room = grassRoom(facility)
+  return room > 0n ? String(room) : '0'
+}
+
+function grassCount(facility: RanchFacility) {
+  return grassInputs.value[facility.id] ?? grassDefault(facility)
+}
+
+/** 模板里不写 BigInt 字面量，判空与上限都从这里出。 */
+function roomText(facility: RanchFacility) {
+  return grassRoom(facility).toString()
+}
+
+function canAddGrass(facility: RanchFacility) {
+  return grassRoom(facility) > 0n
+}
+
+function requestGrass(facility: RanchFacility) {
+  const count = Number(grassCount(facility))
+  emit('request', {
+    action: 'addGrass',
+    input: { facilityId: facility.id, count: Number.isFinite(count) && count > 0 ? count : 0 },
+    title: `补充牧草：${facility.name}`,
+    note: '消耗背包里的牧草，容量不足或数量超限时服务端会直接拒绝。',
+  })
+}
+
+function requestUpgrade(facility: RanchFacility) {
+  emit('request', {
+    action: 'upgrade',
+    input: { facilityId: facility.id },
+    title: `升级${facility.name}至 Lv.${facility.next?.level ?? '?'}`,
+    note: `升级耗时 ${formatSeconds(facility.next?.durationSec ?? 0)}，完成后需再点「完成升级」领取。`,
+  })
+}
+
+function requestComplete(facility: RanchFacility) {
+  emit('request', {
+    action: 'completeUpgrade',
+    input: { facilityId: facility.id },
+    title: `完成升级：${facility.name}`,
+  })
+}
+
+/**
+ * 沙漏加速：扣的是沙漏秒数，减的是升级剩余时间。
+ *
+ * 取「沙漏存量」与「升级剩余」的较小值：超过剩余时间的那部分服务端会拒绝或截断，
+ * 让用户自己填一个更小的值没有意义。加速不走直投，仍要经过报价确认。
+ */
+function requestSpeedUp(facility: RanchFacility) {
+  const remaining = facility.upgradeCountdown ?? 0
+  const seconds = Math.min(hourglass.value ?? 0, remaining)
+  if (seconds <= 0)
+    return
+  emit('request', {
+    action: 'speedUpUpgrade',
+    input: { facilityId: facility.id, seconds },
+    title: `沙漏加速：${facility.name}`,
+    note: `将消耗 ${formatSeconds(seconds)}沙漏，把升级剩余时间直接缩短同样时长。`,
+  })
+}
+
+/**
+ * 一级棚不是升级出来的：服务端下发 state=3 的实例，必须单独发激活请求。
+ * 这一步免费但会改变账号状态，所以做成显式确认，不走自动流程。
+ */
+function requestActivate(facility: RanchFacility) {
+  emit('request', {
+    action: 'activateShed',
+    input: { facilityId: facility.id },
+    title: `解锁${facility.name}`,
+    note: '解锁本身不消耗资源，解锁后该棚才可放养动物、补充牧草与升级。',
+  })
+}
+
+/** 后端判据：upgrade_state 为 2 视为完成待领取，其余值只有到点后才允许完成。 */
+function completable(facility: RanchFacility) {
+  if (!facility.upgradeState)
+    return false
+  return facility.upgradeState === 2 || facility.upgradeCountdown === 0
+}
+
+/**
+ * 未激活设施的容量多半是 0、feed 也是 null，此时展示升级与投喂入口只会让人点了必失败。
+ * 配置里查不到「几级解锁」的条件，所以不写死等级，只说明当前未开放。
+ */
+function lockedText(facility: RanchFacility) {
+  return `该${facility.name}尚未开放（服务端状态码 ${facility.state}），开放后可补充牧草与升级。`
+}
+
+/** 待激活的一级棚单独说明，避免和「等级不足未开放」混为一谈。 */
+function pendingText(facility: RanchFacility) {
+  return `牧场已下发该${facility.name}，解锁后即可放养动物。`
 }
 </script>
 
 <template>
-  <div class="personal-panel">
-    <RanchGate @retry="refresh">
-      <div class="facility-bar">
-        <div class="flex flex-wrap gap-2">
-          <span class="facility-bar__stock"><img :src="RANCH_IMAGE(7001)" alt="">牧草库存 <b>{{ formatCount(state?.grass ?? 0) }}</b></span>
-          <span v-if="state?.hourglassSeconds !== undefined" class="facility-bar__stock">
-            <img :src="RANCH_IMAGE(1006)" alt="">沙漏 <b>{{ formatDuration(hourglass) }}</b>
-          </span>
+  <div class="space-y-3">
+    <div v-if="!facilities().length" class="border border-gray-200 rounded-lg border-dashed px-6 py-10 text-center text-sm text-gray-500 dark:border-gray-700">
+      暂未读取到牧场设施。
+    </div>
+
+    <div
+      v-for="facility in facilities()"
+      :key="facility.id"
+      class="border border-gray-200 rounded-xl bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="text-sm font-semibold">{{ facility.name }}</span>
+          <span class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">Lv.{{ facility.level }}</span>
+          <span v-if="!facility.active" class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500 dark:bg-gray-900/40">状态码 {{ facility.state }}</span>
         </div>
-        <NButton circle quaternary size="small" title="刷新设施" aria-label="刷新设施" :loading="loading" @click="refresh">
-          <template #icon>
-            <span class="i-carbon-renew" />
-          </template>
-        </NButton>
+        <div class="text-xs text-gray-500">
+          容量 {{ formatQuantity(facility.capacity) }}
+        </div>
       </div>
 
-      <div class="facility-grid">
-        <article v-for="f in facilities" :key="f.id" class="facility" :class="{ 'is-pending': f.state === 2 }">
-          <header class="facility__head">
-            <span class="facility__icon" aria-hidden="true"><span :class="kind(f).icon" /></span>
-            <div class="min-w-0 flex-1">
-              <h3>{{ f.name }} <small>Lv.{{ f.level }}</small></h3>
-              <span class="facility__kind">{{ kind(f).label }}</span>
-            </div>
-            <span v-if="f.state === 2" class="facility__badge">待建造</span>
-            <span v-else-if="f.upgradeState" class="facility__badge is-busy">升级中</span>
-          </header>
+      <!-- 待解锁：一级棚由服务端下发后需要单独激活，给一个显式入口 -->
+      <div
+        v-if="!facility.active && facility.canActivate"
+        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+      >
+        <span>{{ pendingText(facility) }}</span>
+        <BaseButton variant="primary" size="sm" @click="requestActivate(facility)">
+          解锁
+        </BaseButton>
+      </div>
 
-          <div class="facility__meter">
-            <div class="facility__meter-labels">
-              <span>{{ meter(f).label }}</span><b>{{ meter(f).value }}</b>
-            </div>
-            <div class="facility__track" aria-hidden="true">
-              <i :style="{ width: `${Math.min(100, meter(f).percent)}%` }" />
-            </div>
-            <p v-if="f.feed" class="facility__note">
-              {{ f.feed.remainingSec === '-1' ? '当前没有动物消耗牧草' : `预计可供 ${formatDuration(f.feed.remainingSec)}` }}
+      <!-- 未开放：只给状态说明，不渲染任何写操作入口 -->
+      <p v-else-if="!facility.active" class="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-500 leading-5 dark:bg-gray-900/40 dark:text-gray-400">
+        {{ lockedText(facility) }}
+      </p>
+
+      <!-- 牧草机 -->
+      <div v-if="facility.isGrassMachine && facility.active" class="mt-3 space-y-3">
+        <div class="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+          <div class="rounded-lg bg-gray-50 px-2 py-2 dark:bg-gray-900/40">
+            <p class="text-gray-500">
+              机内牧草
+            </p>
+            <p class="mt-1 font-medium">
+              {{ formatQuantity(facility.feed?.count) }} / {{ formatQuantity(facility.capacity) }}
             </p>
           </div>
-
-          <div v-if="!f.active && f.moduleType === 7" class="facility__upgrade">
-            {{ f.canActivate ? '可解锁' : Number(state?.level) < 21 ? '牧场 21 级解锁' : '等待牧场开放' }}
+          <div class="rounded-lg bg-gray-50 px-2 py-2 dark:bg-gray-900/40">
+            <p class="text-gray-500">
+              可继续装入
+            </p>
+            <p class="mt-1 font-medium">
+              {{ formatQuantity(roomText(facility)) }}
+            </p>
           </div>
-          <div v-else-if="f.active && f.upgradeState" class="facility__upgrade">
-            <span class="i-carbon-time" aria-hidden="true" />
-            <span>{{ upgradeDone(f) ? '升级已完成，等待确认' : `剩余 ${formatDuration(remainingSeconds(f.upgradeEndTime))}` }}</span>
+          <div class="rounded-lg bg-gray-50 px-2 py-2 dark:bg-gray-900/40">
+            <p class="text-gray-500">
+              机内剩余时长
+            </p>
+            <p class="mt-1 font-medium">
+              {{ formatSeconds(facility.feed?.remainingSec) }}
+            </p>
           </div>
-          <div v-else-if="f.active && f.next" class="facility__upgrade">
-            <div class="facility__next">
-              升至 Lv.{{ f.next.level }} · 容量 {{ f.next.capacity }} · {{ formatDuration(f.next.durationSec) }}
-              <span v-if="f.next.requiredLevel" :class="{ 'is-unmet': !f.next.available && Number(state?.level) < f.next.requiredLevel }">需牧场 {{ f.next.requiredLevel }} 级</span>
-            </div>
-            <div class="facility__costs">
-              <span v-for="cost in f.next.costs" :key="cost.id" :title="cost.name"><img :src="cost.image" alt="">{{ formatCount(cost.count) }}</span>
-            </div>
-          </div>
-          <p v-else-if="f.active" class="facility__note">
-            已满级
-          </p>
-
-          <footer v-if="f.canActivate" class="facility__foot">
-            <NButton size="small" type="primary" :disabled="disabled" @click="request('activateShed', { facilityId: f.id })">
-              解锁
-            </NButton>
-          </footer>
-          <footer v-else-if="f.active" class="facility__foot">
-            <NButton v-if="f.feed" size="small" secondary :disabled="disabled || f.feed.count >= f.capacity || grass < 1" @click="grassTarget = f">
-              <span class="i-carbon-add mr-0.5" aria-hidden="true" />补充牧草
-            </NButton>
-            <NButton v-if="f.upgradeState && !upgradeDone(f)" size="small" secondary :disabled="disabled || hourglass < 1" @click="accelerate(f)">
-              沙漏加速
-            </NButton>
-            <NButton v-else-if="f.upgradeState" size="small" type="primary" :disabled="disabled" @click="request('completeUpgrade', { facilityId: f.id })">
-              完成升级
-            </NButton>
-            <NButton v-else-if="f.next" size="small" :type="f.next.available ? 'primary' : 'default'" :secondary="!f.next.available" :disabled="disabled || !f.next.available" @click="request('upgrade', { facilityId: f.id })">
-              <span class="i-carbon-upgrade mr-0.5" aria-hidden="true" />升级
-            </NButton>
-          </footer>
-        </article>
+        </div>
+        <p class="text-[11px] text-gray-500">
+          消耗速率 {{ facility.feed?.consumeRate ?? '—' }}、投喂状态码 {{ facility.feed?.status ?? '—' }}：服务端未提供单位与取值释义，此处原样展示。
+        </p>
+        <div class="flex flex-wrap items-end gap-2">
+          <BaseInput
+            v-model="grassInputs[facility.id]"
+            type="number"
+            label="补充数量"
+            class="w-32"
+            :min="0"
+            :max="roomText(facility)"
+            :placeholder="grassDefault(facility)"
+          />
+          <BaseButton variant="primary" size="sm" :disabled="!canAddGrass(facility)" @click="requestGrass(facility)">
+            补充牧草
+          </BaseButton>
+        </div>
       </div>
-    </RanchGate>
 
-    <RanchAmountDialog
-      :show="!!grassTarget"
-      :title="`为${grassTarget?.name || ''}补充牧草`"
-      name="牧草"
-      :image="RANCH_IMAGE(7001)"
-      :caption="`库存 ${formatCount(state?.grass ?? 0)} · 可再放入 ${grassTarget ? grassTarget.capacity - grassTarget.feed.count : 0}`"
-      :max="grassTarget ? Math.min(grass, grassTarget.capacity - grassTarget.feed.count) : 1"
-      @close="grassTarget = null"
-      @submit="submitGrass"
-    />
+      <!-- 升级信息 -->
+      <div v-if="facility.active && facility.next" class="mt-3 border-t border-gray-100 pt-3 dark:border-gray-700">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs text-gray-600 dark:text-gray-300">
+            下一级 Lv.{{ facility.next.level }} · 容量 {{ facility.next.capacity }} · 耗时 {{ formatSeconds(facility.next.durationSec) }}
+            <span v-if="facility.next.requiredLevel !== null"> · 需牧场等级 {{ facility.next.requiredLevel }}</span>
+          </div>
+          <BaseButton variant="secondary" size="sm" :disabled="!facility.next.available" :title="facility.next.available ? '' : '等级不足或正在升级'" @click="requestUpgrade(facility)">
+            升级
+          </BaseButton>
+        </div>
+        <p v-if="facility.next.costs.length" class="mt-1 text-[11px] text-gray-500">
+          升级消耗：{{ itemListLine(facility.next.costs) }}
+        </p>
+        <p v-else-if="facility.next.available" class="mt-1 text-[11px] text-amber-600">
+          后端未确认升级费用，报价阶段仍会给出实际消耗。
+        </p>
+      </div>
+
+      <div v-if="facility.active && facility.upgradeState" class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+        <span>
+          {{ completable(facility) ? '升级已完成，等待领取' : `升级中，约 ${formatSeconds(facility.upgradeCountdown)} 后完成` }}
+          <span v-if="!completable(facility) && hourglass !== null"> · 沙漏 {{ formatSeconds(hourglass) }}</span>
+        </span>
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- 升级还在跑的时候才给加速；已经到点就直接完成，不必再花沙漏。 -->
+          <BaseButton
+            v-if="!completable(facility) && hourglass !== null"
+            variant="secondary"
+            size="sm"
+            :disabled="hourglass <= 0"
+            :title="hourglass > 0 ? '用沙漏缩短本次升级剩余时间' : '沙漏不足'"
+            @click="requestSpeedUp(facility)"
+          >
+            沙漏加速
+          </BaseButton>
+          <BaseButton variant="primary" size="sm" :disabled="!completable(facility)" @click="requestComplete(facility)">
+            完成升级
+          </BaseButton>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
-
-<style scoped>
-.facility-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.facility-bar__stock {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ui-muted);
-  font-size: 13px;
-}
-
-.facility-bar__stock img {
-  width: 20px;
-  height: 20px;
-  object-fit: contain;
-}
-
-.facility-bar__stock b {
-  color: var(--ui-ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.facility-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  gap: 14px;
-}
-
-.facility {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface);
-  box-shadow:
-    inset 0 1px 0 var(--glass-highlight),
-    var(--ui-shadow-sm);
-}
-
-/* 同一行的卡片共用四条行轨：标题 / 容量 / 升级信息 / 按钮。
-   某张卡多一行说明（如牧草机的消耗提示）时，其余卡片的升级区和按钮仍保持对齐。 */
-@supports (grid-template-rows: subgrid) {
-  .facility {
-    display: grid;
-    grid-row: span 4;
-    grid-template-rows: subgrid;
-    row-gap: 14px;
-  }
-
-  .facility__foot {
-    align-self: end;
-  }
-}
-
-.facility.is-pending {
-  border-style: dashed;
-}
-
-.facility__head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.facility__icon {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  flex: none;
-  place-items: center;
-  border-radius: 12px;
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-  font-size: 20px;
-}
-
-.facility__head h3 {
-  margin: 0;
-  color: var(--ui-ink);
-  font-size: 15px;
-  font-weight: var(--fw-650);
-}
-
-.facility__head h3 small {
-  margin-left: 4px;
-  color: var(--ui-subtle);
-  font-size: 12px;
-  font-weight: var(--fw-500);
-}
-
-.facility__kind {
-  color: var(--ui-subtle);
-  font-size: 12px;
-}
-
-.facility__badge {
-  flex: none;
-  padding: 1px 8px;
-  border-radius: 999px;
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
-  font-size: 12px;
-  line-height: 20px;
-}
-
-.facility__badge.is-busy {
-  color: var(--ui-warning);
-  background: var(--ui-warning-soft);
-}
-
-.facility__meter-labels {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 6px;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.facility__meter-labels b {
-  color: var(--ui-ink);
-  font-weight: var(--fw-650);
-  font-variant-numeric: tabular-nums;
-}
-
-.facility__track {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ui-surface-soft);
-}
-
-.facility__track i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #9fd17d, var(--ui-primary));
-  transition: width 0.4s ease;
-}
-
-.facility__note {
-  margin: 6px 0 0;
-  color: var(--ui-subtle);
-  font-size: 12px;
-}
-
-.facility__upgrade {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.facility__upgrade:has(> .i-carbon-time) {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  color: var(--ui-warning);
-}
-
-.facility__next span {
-  margin-left: 6px;
-}
-
-.facility__next .is-unmet {
-  color: var(--ui-warning);
-}
-
-.facility__costs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-
-.facility__costs span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--ui-ink);
-  font-size: 13px;
-  font-weight: var(--fw-600);
-}
-
-.facility__costs img {
-  width: 20px;
-  height: 20px;
-  object-fit: contain;
-}
-
-.facility__foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: auto;
-}
-
-.facility__foot:empty {
-  display: none;
-}
-</style>

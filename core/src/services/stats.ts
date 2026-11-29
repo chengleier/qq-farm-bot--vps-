@@ -65,6 +65,9 @@ const operations: OperationsMap = {
     levelUp: 0,
 };
 
+let currentDateKey: string | null = null;
+
+/** 牧场操作单独计数：农场侧的 harvest/steal 是农作物，混在一起会让日报失去意义。 */
 const ranchOperations: Record<string, number> = {
     harvest: 0,
     produce: 0,
@@ -75,8 +78,6 @@ const ranchOperations: Record<string, number> = {
 function restoreOperationCounts(target: Record<string, number>, saved: Record<string, number> = {}): void {
     for (const key of Object.keys(target)) target[key] = Number(saved?.[key]) || 0;
 }
-
-let currentDateKey: string | null = null;
 
 interface LastState {
     gold: number;
@@ -155,6 +156,7 @@ function scheduleSave(): void {
 function doSave(): void {
     if (!currentAccountId) return;
     const data: any = {
+        // 跨天临界点可能还没触发重置，沿用已确定的日期键，避免把昨天的计数写成今天的。
         date: currentDateKey ?? getTodayKey(),
         operations: { ...operations },
         ranchOperations: { ...ranchOperations },

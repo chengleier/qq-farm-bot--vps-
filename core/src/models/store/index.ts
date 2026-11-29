@@ -1,5 +1,6 @@
 export {};
-const sharedState = require('./shared-state');
+// 仅保留加载副作用：shared-state 在这里没有被直接引用，但它的初始化需先于下面的配置模块。
+require('./shared-state');
 const globalConfig = require('./global-config');
 const accountConfig = require('./account-config');
 const accounts = require('./accounts');
@@ -13,7 +14,10 @@ module.exports = {
     isAutomationOn: accountConfig.isAutomationOn,
     getPreferredSeed: accountConfig.getPreferredSeed,
     getPlantingStrategy: accountConfig.getPlantingStrategy,
+    getPrioritize2x2Crops: accountConfig.getPrioritize2x2Crops,
+    getPrioritizeGrowthTasks: accountConfig.getPrioritizeGrowthTasks,
     getBagSeedPriority: accountConfig.getBagSeedPriority,
+    syncBagSeedPriority: accountConfig.syncBagSeedPriority,
     getBagSeedMultiLandReservationEnabled: accountConfig.getBagSeedMultiLandReservationEnabled,
     getBagSeedLandTypes: accountConfig.getBagSeedLandTypes,
     getBagSeedFallbackStrategy: accountConfig.getBagSeedFallbackStrategy,
@@ -28,6 +32,7 @@ module.exports = {
     getFriendBlacklist: accountConfig.getFriendBlacklist,
     setFriendBlacklist: accountConfig.setFriendBlacklist,
     addFriendToBlacklist: accountConfig.addFriendToBlacklist,
+    // 牧场拜访黑名单与农场好友黑名单相互独立：牧场好友名单本身是单独同步的。
     getRanchFriendBlacklist: accountConfig.getRanchFriendBlacklist,
     setRanchFriendBlacklist: accountConfig.setRanchFriendBlacklist,
     addRanchFriendToBlacklist: accountConfig.addRanchFriendToBlacklist,

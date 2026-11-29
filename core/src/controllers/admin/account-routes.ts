@@ -9,6 +9,8 @@ export {};
  */
 
 const store = require('../../models/store');
+const { readLedger } = require('../../services/currency-ledger');
+const { readFarmLedger, readRanchLedger } = require('../../services/operation-ledger');
 const { peekCredentialTicket, consumeCredentialTicket } = require('./wx-login-routes');
 const { pushChannelError, sendPushChannels } = require('../../services/push');
 const { addOrUpdateAccount, deleteAccount } = store;
@@ -410,7 +412,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const offlineReminder = store.getOfflineReminder
                 ? store.getOfflineReminder()
                 : { channel: 'webhook', endpoint: '', token: '', secret: '', title: '账号下线提醒', msg: '账号下线', offlineDeleteSec: 0 };
-            res.json({ ok: true, data: { intervals, strategy, preferredSeed, friendQuietHours, automation, autoCodeRefresh, emailClaimHour, stealDelaySeconds, plantOrderRandom, plantDelaySeconds, fertilizerBuyOrganicCount, fertilizerBuyOrganicThresholdHours, fertilizerBuyNormalCount, fertilizerBuyNormalThresholdHours, fertilizerBuyCheckIntervalMinutes, bagSeedPriority, bagSeedMultiLandReservationEnabled, bagSeedLandTypes, bagSeedFallbackStrategy, autoAcceptFriendMinLevel, autoAcceptRequireOwnLevel, autoAcceptHarvestStealEnabled, autoAcceptHarvestStealHarvest, autoAcceptHarvestStealSteal, ui, offlineReminder } });
+            res.json({ ok: true, data: { ...accountConfig, intervals, strategy, preferredSeed, friendQuietHours, automation, autoCodeRefresh, emailClaimHour, stealDelaySeconds, plantOrderRandom, plantDelaySeconds, fertilizerBuyOrganicCount, fertilizerBuyOrganicThresholdHours, fertilizerBuyNormalCount, fertilizerBuyNormalThresholdHours, fertilizerBuyCheckIntervalMinutes, bagSeedPriority, bagSeedMultiLandReservationEnabled, bagSeedLandTypes, bagSeedFallbackStrategy, autoAcceptFriendMinLevel, autoAcceptRequireOwnLevel, autoAcceptHarvestStealEnabled, autoAcceptHarvestStealHarvest, autoAcceptHarvestStealSteal, ui, offlineReminder } });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -509,6 +511,44 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             }
             // Keep live sessions intact. A new login must use a fresh one-time Code.
             res.json({ ok: true, data: { saved, current: getRuntimeConfig() } });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+    // API: 货币流水（worker 写入磁盘，主进程直接读文件，账号未运行时也能查历史）
+    app.get('/api/currency-ledger', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        try {
+            const data = readLedger(id, {
+                days: req.query.days,
+                currency: req.query.currency,
+                limit: req.query.limit,
+                before: req.query.before ? String(req.query.before) : '',
+            });
+            res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 农作物流水 / 牧场流水（同一套查询参数，scene 决定读哪个账本）
+    app.get('/api/operation-ledger', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        const scene = String(req.query.scene || 'farm');
+        if (scene !== 'farm' && scene !== 'ranch') {
+            return res.status(400).json({ ok: false, error: 'scene 只能是 farm 或 ranch' });
+        }
+        try {
+            const query = {
+                days: req.query.days,
+                op: req.query.op ? String(req.query.op) : '',
+                limit: req.query.limit,
+                before: req.query.before ? String(req.query.before) : '',
+            };
+            const data = scene === 'ranch' ? readRanchLedger(id, query) : readFarmLedger(id, query);
+            res.json({ ok: true, data });
         } catch (e: any) {
             handleApiError(res, e);
         }

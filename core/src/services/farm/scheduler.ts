@@ -12,6 +12,7 @@ const { runWithRequestClass } = require('../../utils/request-context');
 const { createScheduler } = require('../scheduler');
 const { runExclusiveAutomationTask } = require('../automation-lock');
 const { recordOperation } = require('../stats');
+const farmLedger = require('../operation-ledger');
 const { getAllLands, harvest, farming, unlockLand, upgradeLand } = require('./api');
 const {
     analyzeLands,
@@ -183,6 +184,7 @@ async function checkFarm(): Promise<boolean> {
 
 async function runMultiSeasonFertilizer(growingLandIds: any[], propagateErrors: boolean = false): Promise<void> {
     if (!isAutomationOn('fertilizer_multi_season')) return;
+    // 不施肥与只临熟催熟模式都不在多季补肥阶段动化肥。
     const mode = getAutomation().fertilizer;
     if (mode === 'none' || isRipeningOnlyMode(mode)) return;
     const multiSeasonTargets: number[] = [...new Set(
@@ -235,13 +237,20 @@ async function harvestMatureOwnLandsOnce(actions: string[], propagateErrors: boo
     if (lands.length === 0) return 0;
 
     const ownGid = toNum(getUserState().gid);
-    const harvestable = autoHarvestLandIds(analyzeLands(lands, false, ownGid));
+    const analysis = analyzeLands(lands, false, ownGid);
+    const harvestable = autoHarvestLandIds(analysis);
     if (harvestable.length === 0) return 0;
 
     try {
         const harvestReply = await harvest(harvestable);
         actions.push(`施肥后收获${harvestable.length}`);
         recordOperation('harvest', harvestable.length);
+        farmLedger.recordHarvest({
+            harvestCount: harvestable.length,
+            harvestInfo: analysis.harvestableInfo
+                .filter((info: any) => harvestable.includes(toNum(info.landId)))
+                .map((info: any) => ({ landId: toNum(info.landId), plantId: toNum(info.plantId), name: info.name, exp: toNum(info.exp) })),
+        });
         networkEvents.emit('farmHarvested', {
             count: harvestable.length,
             landIds: [...harvestable],
@@ -279,8 +288,8 @@ async function runFarmOperation(
     automatic?: { generation: number; pacing: any },
 ): Promise<{ hadWork: boolean; actions: string[] }> {
     const actions: string[] = [];
-    const harvestedLandIds: number[] = [];
-    const harvestReply: { land: any[] } = { land: [] };
+    let harvestedLandIds: number[] = [];
+    let harvestReply: { land: any[] } = { land: [] };
     const pushedIds = new Set<number>();
     async function collectHarvest(ids: number[], source: any[], isAll: boolean): Promise<void> {
         if (!ids.length) return;
@@ -298,6 +307,10 @@ async function runFarmOperation(
             log('收获', `收获完成 ${count} 块土地`, { module: 'farm', event: '收获作物', result: 'ok', count, landIds: completed });
             actions.push(`收获${count}`);
             recordOperation('harvest', count);
+            const harvestInfo = analyzeLands(source, false, getUserState().gid).harvestableInfo || [];
+            farmLedger.recordHarvest({ harvestCount: count, harvestInfo: harvestInfo
+                .filter((info: any) => completed.includes(toNum(info.landId)))
+                .map((info: any) => ({ landId: toNum(info.landId), plantId: toNum(info.plantId), name: info.name, exp: toNum(info.exp) })) });
             networkEvents.emit('farmHarvested', { count, landIds: completed, opType });
         } catch (e: any) {
             logWarn('收获', e.message, { module: 'farm', event: '收获作物', result: 'error' });
@@ -323,6 +336,8 @@ async function runFarmOperation(
     }
 
     const lands = landsReply.lands;
+    // 本轮刚读的地块快照，供补肥与催熟复用；任何写操作（除草/收获/种植/解锁升级）后必须置空，
+    // 否则会对着已经变化的地块施化肥。
     let fertilizerSnapshot: any[] | undefined = lands;
 
     const state = getUserState();

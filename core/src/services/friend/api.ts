@@ -26,8 +26,7 @@ function schedulerRef(): any {
     return _scheduler;
 }
 
-let allFriendsRequests: Partial<Record<'low' | 'normal' | 'sync', Promise<any>>> = {};
-networkEvents.on('disconnected', () => { allFriendsRequests = {}; });
+const allFriendsRequests: Partial<Record<'low' | 'normal' | 'sync', Promise<any>>> = {};
 
 // ============ 好友 API ============
 async function fetchAllFriends(forceSync: boolean, priority: 'low' | 'normal'): Promise<any> {
@@ -68,6 +67,7 @@ async function fetchAllFriends(forceSync: boolean, priority: 'low' | 'normal'): 
 export async function getAllFriends(forceSync: boolean = false, priority: 'low' | 'normal' = 'normal'): Promise<any> {
     // 同优先级好友列表请求合并，避免页面刷新、巡田和后台同步同时重复拉取。
     // 低优先级请求不会阻塞普通请求；反过来低优先级可以复用正在执行的普通请求。
+    // QQ 强制复查走独立的 sync key，不能被在飞的普通请求复用，否则强制刷新读到的还是旧列表。
     const requests = allFriendsRequests;
     const key = forceSync && CONFIG.platform === 'qq' ? 'sync' : priority;
     if (requests.sync) return requests.sync;
@@ -75,13 +75,7 @@ export async function getAllFriends(forceSync: boolean = false, priority: 'low' 
     const current = requests[key];
     if (current) return current;
 
-    const request = (async () => {
-        if (key === 'sync') await Promise.allSettled(Object.values(requests));
-        if (requests !== allFriendsRequests) throw new Error('好友读取中断，账号已断开连接');
-        const reply = await fetchAllFriends(forceSync, priority);
-        if (requests !== allFriendsRequests) throw new Error('好友读取中断，账号已断开连接');
-        return reply;
-    })();
+    const request = fetchAllFriends(forceSync, priority);
     requests[key] = request;
     try {
         return await request;

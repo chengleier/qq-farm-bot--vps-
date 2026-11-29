@@ -20,6 +20,9 @@ interface DataProviderOptions {
     startWorker: (account: any, useExistingCode?: boolean) => boolean | Promise<boolean>;
     stopWorker: (account: any) => void | Promise<void>;
     restartWorker: (account: any, useExistingCode?: boolean) => any;
+    prepareAccountForStart?: (id: string, options?: any) => Promise<any>;
+    onManualStart?: (id: string) => void;
+    onManualStop?: (id: string) => void;
     rescheduleAutoCodeRefresh?: (id: string) => void;
     refreshAccountCode?: (id: string, reason?: string) => Promise<boolean>;
 }
@@ -43,7 +46,28 @@ function createDataProvider(options: DataProviderOptions) {
         startWorker,
         stopWorker,
         restartWorker,
+        prepareAccountForStart, onManualStart, onManualStop,
     } = options;
+
+    const startIntent = new Map<string, number>();
+
+    function nextIntent(accountId: string): number {
+        const key = String(accountId || '');
+        const next = (startIntent.get(key) || 0) + 1;
+        startIntent.set(key, next);
+        return next;
+    }
+
+    function isCurrentIntent(accountId: string, value: number): boolean {
+        return (startIntent.get(String(accountId || '')) || 0) === value;
+    }
+
+    async function prepareForStart(account: any, accountId: string, freshCode: boolean, failureMessage: string): Promise<any> {
+        if (typeof prepareAccountForStart !== 'function') return account;
+        const prepared = await prepareAccountForStart(accountId, { freshCode });
+        if (!prepared) throw new Error(failureMessage);
+        return prepared;
+    }
 
     function getStoredAccountsList(): any[] {
         const data = getAccounts();
@@ -242,6 +266,31 @@ function createDataProvider(options: DataProviderOptions) {
         advanceWeatherResearch: (accountRef: string, nodeId: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'advanceWeatherResearch', nodeId)
         ),
+        getCurrentYishuHuanfuActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentYishuHuanfuActivity'),
+        queryYishuHuanfuCatalog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuCatalog'),
+        queryYishuHuanfuRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuRecords'),
+        claimYishuHuanfuCommission: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuCommission'),
+        claimYishuHuanfuSeeds: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuSeeds'),
+        queryYishuHuanfuShop: (accountRef: string, friendGid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuShop', friendGid)
+        ),
+        scanYishuHuanfuFriendShops: (accountRef: string, options: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'scanYishuHuanfuFriendShops', options)
+        ),
+        exchangeYishuHuanfuGoods: (accountRef: string, index: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'exchangeYishuHuanfuGoods', index, count)
+        ),
+        sellYishuHuanfuSweetPotato: (accountRef: string, friendGid: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'sellYishuHuanfuSweetPotato', friendGid, count)
+        ),
+        refreshYishuHuanfuQuote: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshYishuHuanfuQuote'),
+        shareYishuHuanfuShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'shareYishuHuanfuShop'),
+        forgetYishuHuanfuShareKey: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'forgetYishuHuanfuShareKey', gid)
+        ),
+        importYishuHuanfuShareKey: (accountRef: string, gid: unknown, text: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, text)
+        ),
         getMapleMarket: (accountRef: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'getMapleMarket', input),
         operateMapleMarket: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateMapleMarket', action, input),
         getMugeActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getMugeActivity'),
@@ -311,6 +360,11 @@ function createDataProvider(options: DataProviderOptions) {
             copyIfPresent('preferredSeedId');
             if (!Object.hasOwn(snapshot, 'preferredSeedId')) copyIfPresent('seedId', 'preferredSeedId');
             for (const key of [
+                'prioritize2x2Crops',
+                'prioritizeGrowthTasks',
+                'bagSeedKnownIds',
+                'goldenBugKeepCount',
+                'goldenBugRoundLimit',
                 'automation',
                 'autoCodeRefresh',
                 'intervals',
@@ -436,26 +490,71 @@ function createDataProvider(options: DataProviderOptions) {
 
         refreshAccountCode: (accountRef: string) => options.refreshAccountCode?.(resolveAccountRefId(accountRef), 'manual'),
 
-        startAccount: async (accountRef: string, useExistingCode = false) => {
+        startAccount: async (accountRef: string, startOptions: any = {}) => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
             if (!acc) return false;
-            return await startWorker(acc, useExistingCode);
-        },
-
-        stopAccount: async (accountRef: string) => {
-            const accountId = resolveAccountRefId(accountRef);
-            const acc = findAccountByAnyRef(accountId || accountRef);
-            if (!acc) return false;
-            if (accountId) await stopWorker(acc);
+            const targetId = accountId || String(acc.id || '');
+            const intent = nextIntent(targetId);
+            // 先完成启动前准备再落盘状态：准备失败时账号不应被误标记为自动启动，
+            // 也不应提前取消已经排好的自动连回。
+            const prepared = await prepareForStart(
+                acc,
+                targetId,
+                (typeof startOptions === 'boolean' ? startOptions : startOptions.freshCode === true),
+                '微信账号启动前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent) || workers[targetId]) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            // 只有 Worker 真正拉起后才落盘自动启动标记；startWorker 抛错或返回 false 时
+            // 账号保持未启用，避免下次服务重启按错误状态自动恢复。
+            const started = await startWorker(prepared, typeof startOptions === 'boolean' ? startOptions : startOptions.freshCode === true);
+            if (!isCurrentIntent(targetId, intent)) return true;
+            if (started !== false && typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
+            }
             return true;
         },
 
-        restartAccount: async (accountRef: string, useExistingCode = false) => {
+        stopAccount: (accountRef: string) => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
             if (!acc) return false;
-            return await restartWorker(acc, useExistingCode);
+            const targetId = accountId || String(acc.id || '');
+            nextIntent(targetId);
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: false });
+            }
+            if (typeof onManualStop === 'function') onManualStop(targetId);
+            if (targetId) {
+                const stopped = stopWorker(targetId);
+                if (stopped && typeof (stopped as any).then === 'function') return Promise.resolve(stopped).then(() => true);
+            }
+            return true;
+        },
+
+        restartAccount: async (accountRef: string, restartOptions: any = {}) => {
+            const accountId = resolveAccountRefId(accountRef);
+            const acc = findAccountByAnyRef(accountId || accountRef);
+            if (!acc) return false;
+            const targetId = accountId || String(acc.id || '');
+            const intent = nextIntent(targetId);
+            // 与手动启动一致：重启微信账号同样要用长凭据换全新 Code，绝不重放旧 Code。
+            const prepared = await prepareForStart(
+                acc,
+                targetId,
+                (typeof restartOptions === 'boolean' ? restartOptions : restartOptions.freshCode === true),
+                '微信账号重启前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent)) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            // restartWorker 是同步触发，不会抛出；仅在调用后持久化，与 startAccount 保持一致。
+            const restarted = await restartWorker(prepared, typeof restartOptions === 'boolean' ? restartOptions : restartOptions.freshCode === true);
+            if (!isCurrentIntent(targetId, intent) || restarted === false) return false;
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
+            }
+            return true;
         },
 
         isAccountRunning: (accountRef: string) => {

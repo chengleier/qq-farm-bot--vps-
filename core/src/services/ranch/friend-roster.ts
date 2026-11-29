@@ -6,10 +6,14 @@ export interface RanchFriend {
     avatarUrl: string;
     canSteal: boolean;
     canHelp: boolean;
+    /** 服务端按当前账号给出的可帮生产标记，与可偷/可清理是彼此独立的判据。 */
     canMidwife: boolean;
+    /** 今日还能偷几批产物；0 表示偷取次数已用完。 */
     stealLotCount: number;
-    helpCount: number;
+    /** 今日可帮生产的次数；0 表示次数已用完。 */
     midwifeCount: number;
+    /** 今日已帮忙次数（清理蚊子等），用于界面上说明还能帮几次。 */
+    helpCount: number;
     statusAtMs: number;
 }
 
@@ -64,6 +68,10 @@ export async function refreshRanchFriendStatus(friends: RanchFriend[], start: nu
 }
 
 // 调用方持有牧场场景任务。同步分批保留进度，让路后从下一批继续。
+/**
+ * fresh 为真时跳过缓存并重新同步：界面要的是当前状态，缓存里的偷取/帮忙次数可能已经过期。
+ * 巡查仍然用缓存，避免每次判定都重拉整份名单。
+ */
 export async function getRanchFriendList(checkpoint?: (completedBatch: boolean) => void, fresh = false): Promise<RanchFriend[]> {
     const state = getUserState();
     if (state.globalSceneId !== 2) throw error('RANCH_SCENE_REQUIRED', '同步好友需要先进入牧场场景');

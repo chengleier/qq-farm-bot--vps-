@@ -20,6 +20,8 @@ const { mountFarmRoutes } = require('./farm-routes');
 const { mountFriendRoutes } = require('./friend-routes');
 const { mountActivityCenterRoutes } = require('./activity-center-routes');
 const { mountCommerceRoutes } = require('./commerce-routes');
+const { mountDebugRoutes } = require('./debug-routes');
+const { mountUpdateRoutes } = require('./update-routes');
 const { mountSystemUpdateRoutes } = require('./system-update-routes');
 const { readWebBuildInfo } = require('./web-version');
 const { mountWxLoginRoutes } = require('./wx-login-routes');
@@ -139,6 +141,8 @@ function startAdminServer(dataProvider: any): void {
     mountAccountRoutes(app, ctx);
     mountActivityCenterRoutes(app, ctx);
     mountCommerceRoutes(app, ctx);
+    mountDebugRoutes(app, ctx);
+    mountUpdateRoutes(app, ctx);
     mountSystemUpdateRoutes(app, ctx);
 
     // SPA fallback

@@ -1,503 +1,352 @@
 <script setup lang="ts">
-import type { RanchItem } from '@/stores/ranch'
-import { NButton } from 'naive-ui/es/button'
-import { storeToRefs } from 'pinia'
+import type { RanchRequest, RanchState } from '@/utils/ranch'
 import { computed, ref, watch } from 'vue'
-import { formatCount, formatDuration, useRanchActions, useRanchLoader } from '@/components/ranch/ranch-shared'
-import RanchAmountDialog from '@/components/ranch/RanchAmountDialog.vue'
-import RanchGate from '@/components/ranch/RanchGate.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
+import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
-import EmptyState from '@/components/ui/EmptyState.vue'
-import { useAccountStore } from '@/stores/account'
-import { useRanchStore } from '@/stores/ranch'
+import { formatQuantity, formatSeconds, PEN_TYPE, sortFacilities } from '@/utils/ranch'
 
-/** 幼崽按适用设施分成窝、棚两类，窝在前，不混在一起。 */
-type Category = 'all' | 'product' | 'coop' | 'shed' | 'can' | 'other'
-const CATEGORIES: Array<{ value: Category, label: string, icon: string }> = [
-  { value: 'all', label: '全部', icon: 'i-carbon-list-boxes' },
-  { value: 'product', label: '产物', icon: 'i-carbon-wheat' },
-  { value: 'coop', label: '窝幼崽', icon: 'i-carbon-home' },
-  { value: 'shed', label: '棚幼崽', icon: 'i-carbon-building' },
-  { value: 'can', label: '罐头', icon: 'i-carbon-flash' },
-  { value: 'other', label: '其他', icon: 'i-carbon-box' },
+const props = defineProps<{ state: RanchState | null }>()
+
+const emit = defineEmits<{ request: [payload: RanchRequest] }>()
+
+/** 幼崽按适用设施分成窝、棚两类，窝在前，避免混在一个「幼崽」里分不清能放哪。 */
+type BagFilter = 'all' | 'coop' | 'shed' | 'can' | 'product'
+
+const FILTERS: Array<{ value: BagFilter, label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'coop', label: '窝幼崽' },
+  { value: 'shed', label: '棚幼崽' },
+  { value: 'can', label: '罐头' },
+  { value: 'product', label: '可出售产物' },
 ]
-const SHORT: Record<Exclude<Category, 'all'>, string> = { product: '产物', coop: '窝', shed: '棚', can: '罐头', other: '道具' }
-const RANK: Record<Exclude<Category, 'all'>, number> = { product: 0, coop: 1, shed: 2, can: 3, other: 4 }
-/** 设施类型：窝 6、棚 7，放养时只列出适用的设施。 */
-const PEN_TYPE: Record<string, number> = { 窝: 6, 棚: 7 }
 
-const { state, loading } = storeToRefs(useRanchStore())
-const { currentAccountId } = storeToRefs(useAccountStore())
-const { refresh } = useRanchLoader('bag')
-const { disabled, request } = useRanchActions()
+/** 排序权重：产物在前，其次窝幼崽、棚幼崽，最后罐头；同组内再按等级、编号稳定排列。 */
+const RANK: Record<BagFilter, number> = { product: 0, coop: 1, shed: 2, can: 3, all: 4 }
 
-const items = computed<any[]>(() => state.value?.bag || [])
-const pens = computed<any[]>(() => (state.value?.facilities || []).filter((f: any) => f.ranch && f.state !== 2))
-const category = ref<Category>('all')
-const failed = ref<Record<string, boolean>>({})
+const filter = ref<BagFilter>('all')
+const counts = ref<Record<string, string | number>>({})
+const ranchTargets = ref<Record<string, string | number>>({})
+
+const items = computed(() => props.state?.bag || [])
+/**
+ * 一键出售只针对产物（type 106/107）。后端 canSell 是「有有效报价」的通用判定，
+ * 幼崽与罐头同样可能有报价，直接用 canSell 会把它们一起卖掉。
+ */
+const PRODUCT_TYPES = [106, 107]
+// 锁定批次数不进「一键出售」的份数：服务端本来就会跳过它们，界面上报多了会让人以为能卖。
+const sellable = computed(() => items.value.filter(item => item.canSell && !item.locked && PRODUCT_TYPES.includes(Number(item.type))))
+const ranches = computed(() => sortFacilities((props.state?.facilities || []).filter(facility => facility.isRanch)))
+const ranchOptions = computed(() => ranches.value.map(facility => ({
+  value: facility.id,
+  // 全角空格是排版用的宽间隔，写成转义避免触发 no-irregular-whitespace。
+  label: `${facility.name} Lv.${facility.level}\u3000${facility.summary.animalText}`,
+})))
+
+/** 分类只看后端下发的功能位（can / animalId / canSell），不按物品 type 数字猜语义。 */
+function kindOf(item: any): BagFilter {
+  if (item.animalId !== null)
+    return item.husbandryType === '棚' ? 'shed' : 'coop'
+  if (item.can)
+    return 'can'
+  if (item.canSell)
+    return 'product'
+  return 'all'
+}
+
+/** 服务器返回的背包顺序不固定：按分类排列，同组内幼崽高等级在前，刷新后位置不变。 */
+const sorted = computed(() => [...items.value].sort((a: any, b: any) => RANK[kindOf(a)] - RANK[kindOf(b)]
+  || (Number(b.animalId) || 0) - (Number(a.animalId) || 0)
+  || Number(a.itemId) - Number(b.itemId)
+  || String(a.uid).localeCompare(String(b.uid))))
+
+function matches(item: any) {
+  return filter.value === 'all' || kindOf(item) === filter.value
+}
+
+const visible = computed(() => sorted.value.filter(matches))
+
+function countOf(item: any) {
+  const stock = Number(item.count)
+  const raw = Number(counts.value[item.uid])
+  const max = Number.isFinite(stock) && stock > 0 ? stock : 1
+  if (!Number.isFinite(raw) || raw <= 0)
+    return Math.min(1, max)
+  return Math.min(raw, max)
+}
+
+function requestUseCan(item: any) {
+  const count = countOf(item)
+  const seconds = Number(item.can?.speed_up_secs)
+  emit('request', {
+    action: 'useCan',
+    input: { uid: item.uid, count },
+    title: `添加罐头：${item.name} ×${count}`,
+    note: Number.isFinite(seconds)
+      ? `每个罐头为${item.can?.feed_type === '有机罐头' ? '有机' : '普通'}罐头桶增加 ${formatSeconds(seconds)}，投喂动物时按秒消耗。`
+      : undefined,
+  })
+}
+
+function requestSell(item: any) {
+  const count = countOf(item)
+  emit('request', {
+    action: 'sell',
+    input: { uid: item.uid, count },
+    title: `出售${item.name} ×${count}`,
+  })
+}
+
+function requestSellAll() {
+  emit('request', {
+    action: 'sell',
+    input: { all: true },
+    title: `一键出售全部产物（${sellable.value.length} 批）`,
+    note: '服务端按当前背包重新筛选可出售产物，已锁定或有出售条件的批次不会被卖出。',
+  })
+}
+
+/**
+ * 道具锁定。
+ *
+ * 后端只对「已锁定」或保护类型（106/107）的物品放行，判定结果通过 lockable 下发，
+ * 页面不自己按 type 数字猜。批量模式只在当前分类内选，切分类要清空选择，
+ * 否则会把看不见的批次一起提交。
+ */
 const batchLockMode = ref(false)
 const selectedUids = ref<string[]>([])
 
-function categoryOf(item: any): Exclude<Category, 'all'> {
-  if (item.can)
-    return 'can'
-  if (item.animalId)
-    return item.husbandryType === '棚' ? 'shed' : 'coop'
-  if (item.product || [106, 107].includes(Number(item.type)))
-    return 'product'
-  return 'other'
-}
-const counts = computed(() => {
-  const result: Record<Category, number> = { all: items.value.length, product: 0, coop: 0, shed: 0, can: 0, other: 0 }
-  for (const item of items.value)
-    result[categoryOf(item)]++
-  return result
-})
-/** 服务器返回的顺序不固定：按分类排列，幼崽高等级在前，其余按编号，刷新后位置不变。 */
-const sorted = computed(() => [...items.value].sort((a, b) => RANK[categoryOf(a)] - RANK[categoryOf(b)]
-  || (Number(b.animalId) || 0) - (Number(a.animalId) || 0)
-  || Number(a.id) - Number(b.id)
-  || String(a.uid).localeCompare(String(b.uid))))
-const filtered = computed(() => category.value === 'all' ? sorted.value : sorted.value.filter(item => categoryOf(item) === category.value))
-const canSellProducts = computed(() => items.value.some(item => item.canSell && [106, 107].includes(Number(item.type))))
-const selectedItems = computed(() => filtered.value.filter(item => item.lockable && selectedUids.value.includes(item.uid)))
+const hasLockable = computed(() => items.value.some((item: any) => item.lockable === true))
+const selectedLockables = computed(() => visible.value.filter((item: any) => item.lockable === true && selectedUids.value.includes(item.uid)))
 
 function toggleBatchLockMode() {
   batchLockMode.value = !batchLockMode.value
   selectedUids.value = []
 }
 
+function requestLock(item: any) {
+  emit('request', {
+    action: 'setItemLock',
+    input: { uid: item.uid, locked: !item.locked },
+    title: `${item.locked ? '解锁' : '上锁'}：${item.name}`,
+    note: item.locked ? undefined : '上锁后这批物品不会被一键出售带走，需要时可以再解锁。',
+  })
+}
+
 function submitBatchLock(locked: boolean) {
-  const itemUids = selectedItems.value.filter(item => !!item.locked !== locked).map(item => item.uid)
-  if (itemUids.length)
-    void request('setItemLock', { itemUids, locked })
+  const itemUids = selectedLockables.value.filter((item: any) => item.locked !== locked).map((item: any) => item.uid)
+  if (!itemUids.length)
+    return
+  emit('request', {
+    action: 'setItemLock',
+    input: { itemUids, locked },
+    title: `${locked ? '批量上锁' : '批量解锁'} ${itemUids.length} 批物品`,
+  })
 }
 
-interface BagAction {
-  key: 'useCan' | 'place' | 'sell'
-  label: string
-  title: string
-  submit: string
-}
+watch(filter, () => {
+  selectedUids.value = []
+})
 
-function actionsFor(item: any): BagAction[] {
-  if (item.locked)
+/**
+ * 同一批物品可以同时有多个动作：幼崽既能放养也能卖，罐头既能入桶也能卖。
+ * 之前按分类只给一个动作，导致背包里的幼崽与罐头根本卖不掉。
+ */
+type BagActionKey = 'useCan' | 'place' | 'sell'
+
+function actionsFor(item: any): Array<{ key: BagActionKey, label: string, primary: boolean }> {
+  if (item.locked || Number(item.count) <= 0)
     return []
-  const actions: BagAction[] = []
+  const actions: Array<{ key: BagActionKey, label: string, primary: boolean }> = []
   if (item.can)
-    actions.push({ key: 'useCan', label: '添加', title: '添加到罐头桶', submit: '添加到罐头桶' })
+    actions.push({ key: 'useCan', label: '加入罐头桶', primary: true })
   else if (item.animalId)
-    actions.push({ key: 'place', label: '放养', title: `放养${item.name}`, submit: '放养' })
+    actions.push({ key: 'place', label: '放养', primary: true })
   if (item.canSell)
-    actions.push({ key: 'sell', label: '出售', title: `出售${item.name}`, submit: '下一步' })
+    actions.push({ key: 'sell', label: '出售', primary: actions.length === 0 })
   return actions
 }
 
-const active = ref<{ item: any, action: BagAction } | null>(null)
-const destination = ref<string>('')
-const activeAction = computed(() => active.value?.action)
-const activeItem = computed(() => active.value?.item)
-const activeMax = computed(() => {
-  const item = activeItem.value
-  if (!item)
-    return 1
-  const owned = Math.min(2147483647, Number(item.count) || 1)
-  if (activeAction.value?.key !== 'place')
-    return owned
-  const pen = pens.value.find(f => f.id === destination.value)
-  return pen ? Math.max(1, Math.min(owned, pen.ranch.capacity - pen.ranch.count)) : owned
-})
-const penOptions = computed(() => pens.value.filter(f => !activeItem.value?.husbandryType || Number(f.moduleType) === PEN_TYPE[activeItem.value.husbandryType]).map(f => ({
-  label: `${f.name}（${f.ranch.count} / ${f.ranch.capacity}）`,
-  value: f.id,
-  disabled: f.ranch.count >= f.ranch.capacity,
-})))
+function onAction(item: any, key: BagActionKey) {
+  if (key === 'place')
+    requestPlace(item)
+  else if (key === 'useCan')
+    requestUseCan(item)
+  else
+    requestSell(item)
+}
 
-function open(item: any, action: BagAction) {
-  active.value = { item, action }
-  destination.value = penOptions.value.find(option => !option.disabled)?.value || ''
-}
-function submit(count: number) {
-  const selection = active.value
-  active.value = null
-  if (selection) {
-    const { item, action } = selection
-    void request(action.key, { uid: item.uid, itemId: item.id, ranchId: action.key === 'place' ? destination.value : undefined, count })
+/** 放养只能选对应设施：窝幼崽只列窝、棚幼崽只列棚；未知类型才放开全部栏舍。 */
+const activeTargets = computed(() => {
+  const result: Record<string, Array<{ label: string, value: any }>> = {}
+  for (const item of items.value) {
+    const type = item.husbandryType ? PEN_TYPE[item.husbandryType] : undefined
+    result[item.uid] = type === undefined
+      ? ranchOptions.value
+      : ranchOptions.value.filter((option: any) => {
+          const facility = ranches.value.find(entry => entry.id === option.value)
+          return Number(facility?.moduleType) === type
+        })
   }
-}
-function caption(item: any) {
-  if (!item)
-    return ''
-  if (item.can?.speed_up_secs)
-    return `每个可加速 ${formatDuration(item.can.speed_up_secs)} · 库存 ${formatCount(item.count)}`
-  const prices = item.sellPrices?.map((price: RanchItem) => `${formatCount(price.count)} ${price.name}`).join(' + ')
-  return prices ? `单价 ${prices} · 库存 ${formatCount(item.count)}` : `库存 ${formatCount(item.count)}`
-}
-watch(category, () => {
-  failed.value = {}
-  selectedUids.value = []
+  return result
 })
-watch(currentAccountId, () => {
-  batchLockMode.value = false
-  selectedUids.value = []
-})
+
+function targetOptions(item: any) {
+  return activeTargets.value[item.uid] || []
+}
+
+function requestPlace(item: any) {
+  const count = countOf(item)
+  const destination = ranchTargets.value[item.uid] || targetOptions(item)[0]?.value || ''
+  emit('request', {
+    action: 'place',
+    input: { ranchId: destination, itemId: item.id, count },
+    title: `放养${item.name} ×${count}`,
+    note: `幼崽只能放进${item.husbandryType || '对应栏舍'}，栏舍空位不足时服务端会拒绝本次放养。`,
+  })
+}
+
+/** 一条物品可能有多个报价，全部拼出来；后端已保证多货币报价要么全有效要么整批作废。 */
+function unitPrice(item: any) {
+  return item.sellPrices.map((price: any) => `${price.name} ×${formatQuantity(price.count)}`).join(' + ')
+}
 </script>
 
 <template>
-  <div class="personal-panel">
-    <div class="flex shrink-0 items-center justify-between gap-3">
-      <h2 class="flex items-center gap-2 text-lg font-bold">
-        <span class="i-carbon-box" /> 牧场背包
-      </h2>
-      <div class="flex items-center gap-2">
-        <span v-if="items.length" class="text-sm text-gray-500">共 {{ items.length }} 种物品</span>
-        <NButton circle quaternary size="small" title="刷新背包" aria-label="刷新背包" :loading="loading" @click="refresh">
-          <template #icon>
-            <span class="i-carbon-renew" />
-          </template>
-        </NButton>
-      </div>
+  <div class="space-y-3">
+    <div v-if="!state?.bag" class="border border-gray-200 rounded-lg border-dashed px-6 py-10 text-center text-sm text-gray-500 dark:border-gray-700">
+      后端本次未下发牧场背包段落，请点击刷新重新读取。
     </div>
 
-    <RanchGate @retry="refresh">
-      <EmptyState v-if="!items.length" title="牧场背包是空的" description="在牧场商店购买幼崽或罐头后会出现在这里" icon="i-carbon-box" />
-
-      <div v-else class="personal-panel__card bag-card farm-card rounded-2xl">
-        <div class="bag-toolbar panel-sticky">
-          <div class="bag-categories" role="group" aria-label="背包分类">
-            <NButton
-              v-for="cat in CATEGORIES"
-              :key="cat.value"
-              size="small"
-              :type="category === cat.value ? 'primary' : 'default'"
-              :secondary="category !== cat.value"
-              :aria-pressed="category === cat.value"
-              @click="category = cat.value"
-            >
-              <span :class="cat.icon" class="mr-1.5" />{{ cat.label }}<span class="ml-1 text-xs opacity-70">({{ counts[cat.value] }})</span>
-            </NButton>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <NButton
-              v-if="batchLockMode || items.some(item => item.lockable)"
-              attr-type="button"
-              size="small"
-              secondary
-              :aria-pressed="batchLockMode"
-              :disabled="disabled"
-              @click="toggleBatchLockMode"
-            >
-              {{ batchLockMode ? '退出批量' : '批量锁定' }}
-            </NButton>
-            <NButton v-if="!batchLockMode" size="small" type="warning" secondary :disabled="disabled || !canSellProducts" @click="request('sell', { all: true })">
-              <span class="i-carbon-shopping-cart-arrow-down mr-1" />{{ canSellProducts ? '出售全部产物' : '暂无可售动物产物' }}
-            </NButton>
-          </div>
+    <template v-else>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="h-9 inline-flex overflow-hidden border border-gray-200 rounded-lg bg-white p-0.5 dark:border-gray-700 dark:bg-gray-800">
+          <button
+            v-for="row in FILTERS"
+            :key="row.value"
+            class="min-w-20 rounded-md px-3 text-sm font-medium transition"
+            :class="filter === row.value ? 'text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700'"
+            :style="filter === row.value ? { backgroundColor: 'var(--theme-primary)' } : {}"
+            @click="filter = row.value"
+          >
+            {{ row.label }}
+          </button>
         </div>
+        <span class="rounded-lg bg-gray-50 px-3 py-1.5 text-xs text-gray-600 dark:bg-gray-900/40 dark:text-gray-300">
+          共 {{ items.length }} 批物品
+        </span>
+        <BaseButton v-if="hasLockable" variant="secondary" size="sm" :aria-pressed="batchLockMode" @click="toggleBatchLockMode">
+          {{ batchLockMode ? '退出批量' : '批量锁定' }}
+        </BaseButton>
+        <BaseButton v-if="!batchLockMode" variant="primary" size="sm" :disabled="!sellable.length" @click="requestSellAll">
+          一键出售产物
+        </BaseButton>
+      </div>
 
-        <div v-if="batchLockMode" class="flex flex-wrap items-center gap-2 pb-3" role="group" aria-label="批量锁定操作">
-          <span class="text-sm text-gray-500">已选 {{ selectedItems.length }} 格</span>
-          <NButton attr-type="button" size="small" secondary :disabled="disabled || !selectedItems.some(item => !item.locked)" @click="submitBatchLock(true)">
-            批量上锁
-          </NButton>
-          <NButton attr-type="button" size="small" secondary :disabled="disabled || !selectedItems.some(item => item.locked)" @click="submitBatchLock(false)">
-            批量解锁
-          </NButton>
-        </div>
+      <div v-if="batchLockMode" class="flex flex-wrap items-center gap-2 rounded-lg bg-gray-50 px-3 py-2 dark:bg-gray-900/40">
+        <span class="text-xs text-gray-600 dark:text-gray-300">已选 {{ selectedLockables.length }} 批</span>
+        <BaseButton variant="secondary" size="sm" :disabled="!selectedLockables.some((item: any) => !item.locked)" @click="submitBatchLock(true)">
+          批量上锁
+        </BaseButton>
+        <BaseButton variant="secondary" size="sm" :disabled="!selectedLockables.some((item: any) => item.locked)" @click="submitBatchLock(false)">
+          批量解锁
+        </BaseButton>
+      </div>
 
-        <EmptyState v-if="!filtered.length" bare title="这个分类暂无物品" icon="i-carbon-box" />
-        <div v-else class="bag-grid">
-          <article v-for="item in filtered" :key="item.uid" class="bag-item">
-            <div class="bag-item__thumb">
-              <img v-if="item.image && !failed[item.uid]" :src="item.image" :alt="item.name" loading="lazy" @error="failed[item.uid] = true">
-              <span v-else class="bag-item__fallback">{{ (item.name || '物').slice(0, 1) }}</span>
-              <span v-if="item.locked" class="bag-item__lock" title="已锁定"><span class="i-carbon-locked" /></span>
+      <div v-if="!items.length" class="border border-gray-200 rounded-lg border-dashed px-6 py-10 text-center text-sm text-gray-500 dark:border-gray-700">
+        牧场背包是空的。
+      </div>
+      <div v-else-if="!visible.length" class="border border-gray-200 rounded-lg border-dashed px-6 py-8 text-center text-sm text-gray-500 dark:border-gray-700">
+        该分类下暂无物品。
+      </div>
+
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+        <div
+          v-for="item in visible"
+          :key="item.uid"
+          class="border border-gray-200 rounded-xl bg-white p-3 shadow-sm dark:border-gray-700 dark:bg-gray-800"
+        >
+          <div class="flex items-start gap-2">
+            <img v-if="item.image" :src="item.image" :alt="item.name" class="h-11 w-11 shrink-0 rounded object-contain">
+            <div v-else class="i-carbon-package h-11 w-11 shrink-0 text-2xl text-gray-300" />
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-sm font-medium">
+                {{ item.name }} ×{{ formatQuantity(item.count) }}
+              </p>
+              <p v-if="item.sellPrices.length" class="mt-0.5 truncate text-xs text-gray-500">
+                单价 {{ unitPrice(item) }}
+              </p>
+              <p v-else-if="item.can" class="mt-0.5 truncate text-xs text-gray-500">
+                {{ item.can.feed_type }} · 每个 {{ formatSeconds(item.can.speed_up_secs) }}
+              </p>
+              <p v-else-if="item.product" class="mt-0.5 truncate text-xs text-gray-500">
+                重 {{ item.product.weightKg }} kg · 品级 {{ item.product.tier }} · 价格系数 {{ item.product.priceRate }}
+              </p>
             </div>
-            <strong class="bag-item__name" :title="item.name">{{ item.name }}</strong>
-            <div class="bag-item__meta">
-              <span class="bag-type" :class="`bag-type--${categoryOf(item)}`">{{ SHORT[categoryOf(item)] }}</span>
-              <span v-if="item.giantCub" class="is-giant">巨大</span>
-              <span v-if="item.product?.weightX10">{{ (item.product.weightX10 / 100).toFixed(2).replace(/\.?0+$/, '') }}kg</span>
-              <span v-if="item.sellPrices?.[0]" title="单价">{{ formatCount(item.sellPrices[0].count) }}{{ item.sellPrices[0].name }}</span>
-              <span v-if="item.locked" class="is-locked">已锁定</span>
-            </div>
-            <footer class="bag-item__foot">
-              <span class="bag-item__qty"><small>×</small>{{ formatCount(item.count) }}</span>
+          </div>
+
+          <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span v-if="item.locked" class="rounded bg-gray-100 px-1.5 py-0.5 text-gray-500 dark:bg-gray-900/40">已锁定</span>
+            <span
+              v-if="item.husbandryType"
+              class="rounded px-1.5 py-0.5"
+              :class="item.husbandryType === '棚'
+                ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'"
+            >
+              {{ item.husbandryType }}幼崽
+            </span>
+            <span v-if="item.giantCub" class="rounded bg-purple-50 px-1.5 py-0.5 text-purple-600 dark:bg-purple-950/40 dark:text-purple-300">巨大幼崽</span>
+            <span v-if="!actionsFor(item).length" class="rounded bg-gray-50 px-1.5 py-0.5 text-gray-500 dark:bg-gray-900/40">无牧场操作</span>
+            <span v-if="item.canSell && !PRODUCT_TYPES.includes(Number(item.type))" class="rounded bg-sky-50 px-1.5 py-0.5 text-sky-600 dark:bg-sky-950/40 dark:text-sky-300">可单卖</span>
+          </div>
+
+          <!-- 锁定独立于业务动作：已锁定的物品本来就没有其它动作，混在一个 v-if 里会互相挡住 -->
+          <div v-if="item.lockable" class="mt-3 flex flex-wrap items-center gap-2">
+            <label v-if="batchLockMode" class="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300">
               <input
-                v-if="batchLockMode && item.lockable"
                 v-model="selectedUids"
                 type="checkbox"
                 :value="item.uid"
                 :aria-label="`选择${item.name}`"
-                :disabled="disabled"
                 class="h-4 w-4"
               >
-              <div v-if="!batchLockMode" class="bag-item__actions">
-                <NButton
-                  v-if="item.lockable"
-                  attr-type="button"
-                  size="tiny"
-                  secondary
-                  :disabled="disabled"
-                  :aria-label="`${item.locked ? '解锁' : '上锁'}${item.name}`"
-                  @click="request('setItemLock', { uid: item.uid, locked: !item.locked })"
-                >
-                  {{ item.locked ? '解锁' : '上锁' }}
-                </NButton>
-                <NButton
-                  v-for="action in actionsFor(item)"
-                  :key="action.key"
-                  attr-type="button"
-                  size="tiny"
-                  :type="action.key === 'sell' ? 'default' : 'primary'"
-                  secondary
-                  :disabled="disabled"
-                  :aria-label="action.title"
-                  :title="action.title"
-                  @click="open(item, action)"
-                >
-                  {{ action.label }}
-                </NButton>
-              </div>
-            </footer>
-          </article>
+              选择此项
+            </label>
+            <BaseButton v-else variant="secondary" size="sm" @click="requestLock(item)">
+              {{ item.locked ? '解锁' : '上锁' }}
+            </BaseButton>
+          </div>
+
+          <div v-if="!batchLockMode && actionsFor(item).length" class="mt-3 flex flex-wrap items-end gap-2">
+            <BaseSelect
+              v-if="item.animalId"
+              v-model="ranchTargets[item.uid]"
+              :options="targetOptions(item)"
+              :placeholder="item.husbandryType ? `选择${item.husbandryType}` : '选择栏舍'"
+              class="min-w-36 flex-1"
+            />
+            <BaseInput
+              v-model="counts[item.uid]"
+              type="number"
+              :label="item.animalId ? '只数' : '个数'"
+              class="w-20"
+              :min="1"
+              :max="Number(item.count) || 1"
+            />
+            <BaseButton
+              v-for="row in actionsFor(item)"
+              :key="row.key"
+              size="sm"
+              :variant="row.primary ? 'primary' : 'secondary'"
+              :disabled="!!item.animalId && row.key === 'place' && !targetOptions(item).length"
+              @click="onAction(item, row.key)"
+            >
+              {{ row.label }}
+            </BaseButton>
+          </div>
         </div>
       </div>
-    </RanchGate>
-
-    <RanchAmountDialog
-      :show="!!active"
-      :title="activeAction?.title || ''"
-      :name="activeItem?.name || ''"
-      :image="activeItem?.image"
-      :caption="caption(activeItem)"
-      :max="activeMax"
-      :ready="activeAction?.key !== 'place' || !!destination"
-      :submit-text="activeAction?.submit"
-      @close="active = null"
-      @submit="submit"
-    >
-      <BaseSelect v-if="activeAction?.key === 'place'" v-model="destination" label="放养到" :options="penOptions" placeholder="选择窝或棚" />
-      <p v-if="activeAction?.key === 'place' && !penOptions.some(option => !option.disabled)" class="bag-hint">
-        {{ activeItem?.husbandryType || '窝和棚' }}已住满，先收获或升级设施。
-      </p>
-    </RanchAmountDialog>
+    </template>
   </div>
 </template>
-
-<style scoped>
-.bag-card {
-  --bag-pad: 16px;
-  padding: var(--bag-pad);
-}
-
-@media (min-width: 640px) {
-  .bag-card {
-    --bag-pad: 20px;
-  }
-}
-
-.bag-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: calc(-1 * var(--bag-pad)) calc(-1 * var(--bag-pad)) 14px;
-  padding: 12px var(--bag-pad);
-  border-radius: var(--ui-radius-card) var(--ui-radius-card) 0 0;
-  background: var(--ui-table-head);
-  box-shadow: 0 1px 0 var(--ui-border);
-}
-
-.bag-categories {
-  display: flex;
-  min-width: 0;
-  gap: 8px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.bag-categories :deep(.n-button) {
-  flex: none;
-}
-
-.bag-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  grid-auto-rows: 1fr;
-  gap: 14px;
-}
-
-.bag-item {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 16px 12px 12px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface);
-  box-shadow:
-    inset 0 1px 0 var(--glass-highlight),
-    var(--ui-shadow-sm);
-  text-align: center;
-}
-
-.bag-item__thumb {
-  position: relative;
-  display: grid;
-  width: 72px;
-  height: 72px;
-  margin-bottom: 8px;
-  place-items: center;
-  border-radius: 18px;
-  background: var(--ui-surface-soft);
-}
-
-.bag-item__thumb img {
-  max-width: 56px;
-  max-height: 56px;
-  object-fit: contain;
-}
-
-.bag-item__fallback {
-  color: var(--ui-subtle);
-  font-size: 24px;
-  font-weight: var(--fw-700);
-}
-
-.bag-item__lock {
-  position: absolute;
-  top: -6px;
-  left: -6px;
-  display: grid;
-  width: 22px;
-  height: 22px;
-  place-items: center;
-  border-radius: 999px;
-  color: #fff;
-  background: var(--ui-warning-fill);
-  box-shadow: 0 0 0 2px var(--ui-surface-strong);
-  font-size: 12px;
-}
-
-.bag-item__name {
-  width: 100%;
-  overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 14px;
-  font-weight: var(--fw-650);
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bag-item__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 4px 8px;
-  color: var(--ui-muted);
-  font-size: 11px;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
-}
-
-.bag-item__meta .is-giant {
-  color: #b07a0c;
-  font-weight: var(--fw-650);
-}
-
-.bag-item__meta .is-locked {
-  color: var(--ui-warning);
-  font-weight: var(--fw-600);
-}
-
-.bag-type {
-  padding: 0 6px;
-  border-radius: 5px;
-  font-weight: var(--fw-600);
-}
-
-.bag-type--product {
-  color: var(--ui-danger);
-  background: var(--ui-danger-soft);
-}
-
-.bag-type--coop {
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-}
-
-.bag-type--shed {
-  color: var(--ui-warning);
-  background: var(--ui-warning-soft);
-}
-
-.bag-type--can {
-  color: var(--ui-blue);
-  background: var(--ui-blue-soft);
-}
-
-.bag-type--other {
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
-}
-
-.bag-item__foot {
-  display: flex;
-  width: 100%;
-  min-height: 34px;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px dashed var(--ui-border);
-}
-
-.bag-item__actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-inline-start: auto;
-}
-
-.bag-item__qty {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 16px;
-  font-weight: var(--fw-700);
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.bag-item__qty small {
-  margin-right: 1px;
-  color: var(--ui-muted);
-  font-size: 12px;
-  font-weight: var(--fw-600);
-}
-
-.bag-hint {
-  margin: 0;
-  color: var(--ui-warning);
-  font-size: 12px;
-}
-
-@media (max-width: 520px) {
-  .bag-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-}
-</style>
