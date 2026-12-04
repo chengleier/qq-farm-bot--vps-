@@ -26,6 +26,7 @@ const { mountSystemUpdateRoutes } = require('./system-update-routes');
 const { readWebBuildInfo } = require('./web-version');
 const { mountWxLoginRoutes } = require('./wx-login-routes');
 const { mountQqLoginRoutes } = require('./qq-login-routes');
+const { mountGiftCodeRoutes } = require('./giftcode-routes');
 const {
     setupSocketIO,
     emitRealtimeStatus: _emitStatus,
@@ -131,6 +132,17 @@ function startAdminServer(dataProvider: any): void {
         app.get('/', (_req: any, res: any) => sendDynamicIndex(res, 200));
     }
     app.use('/game-config', express.static(getResourcePath('gameConfig')));
+    // Public game assets are also shipped by the frontend (for example resource-icons).
+    app.use('/game-config', (req: any, res: any, next: any) => {
+        const dirs = resolveActiveWebDirs();
+        let index = 0;
+        const serve = (error?: any) => {
+            if (error) return next(error);
+            if (index >= dirs.length) return next();
+            express.static(path.join(dirs[index++], 'game-config'))(req, res, serve);
+        };
+        serve();
+    });
 
     // Mount route modules
     mountAuthRoutes(app, ctx);
@@ -144,6 +156,7 @@ function startAdminServer(dataProvider: any): void {
     mountDebugRoutes(app, ctx);
     mountUpdateRoutes(app, ctx);
     mountSystemUpdateRoutes(app, ctx);
+    mountGiftCodeRoutes(app, ctx);
 
     // SPA fallback
     app.get('*', (req: any, res: any) => {

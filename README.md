@@ -1,5 +1,7 @@
 # QQ Farm Bot · 微信自动刷新合并版
 
+**2026-12-04 更新：** 已同步新上游至 `60fa69d0`，升级客户端与 TSDK、接入口令兑换，并修复金币/点券/化肥/图鉴图标 404。保留微信自动刷新与会话宿主。本次请从源码构建，详见 [上游更新-20261204.md](上游更新-20261204.md)。
+
 **2026-11-29 已切换至新上游 `muyuewang/qq-farm-bot-404`，合并至 `162ef2d4`。** 本仓库继续保留微信自动刷新、掉线重登和独立会话宿主，同时接入新版设置页、流水和“以薯换福”热更新。详细内容和飞牛 NAS 更新步骤见 [上游更新-20261129.md](上游更新-20261129.md)。以下旧更新记录供历史参考。
 上游已停止维护，后续随缘维护，目前已支持农场、牧场，2026.11.27加入新活动：以薯换福
 - GitHub 默认使用 `core/Dockerfile` 从源码构建，下载仓库后可直接 `docker compose build`；本地 ZIP 默认使用 `core/Dockerfile.nas` 和已编译前后端，减少 NAS 构建耗时。
@@ -427,6 +429,7 @@ pnpm -C core exec tsx ../tools/audit-capture-compatibility.js <capture-dir>
 - [神秘商人、游戏商城与购买协议](docs/shop-protocols.md)
 - [好友宠物缓存与每日同步](docs/friend-pet-cache.md)
 - [个人页宠物协议](docs/pet-protocols.md)
+- [口令码兑换协议与实现](docs/giftcode-20261201.md)
 
 ## 免责声明
 

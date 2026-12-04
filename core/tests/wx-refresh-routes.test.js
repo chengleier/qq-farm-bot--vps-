@@ -92,13 +92,13 @@ test('scan -> one-use credential ticket -> persisted account -> settings and red
             assert.equal(response.data.accounts[0].wxAutoRefreshAvailable, true);
             assert.doesNotMatch(JSON.stringify(response), /private-(buffer|refresh|access)/);
         });
-        await t.test('stopped-account rescan with the same remark restarts using the new one-use code', async () => {
+        await t.test('stopped-account rescan with the same platform identity starts using the new one-use code', async () => {
             const qr = await scan();
             const result = await request('/api/accounts', { name: 'farm', platform: 'wx', code: qr.code, wxCredentialTicket: qr.wxCredentialTicket });
             assert.equal(result.ok, true);
             assert.equal(store.getAccounts().accounts.length, 1);
-            assert.equal(restarts[0].useExistingCode, true);
-            assert.equal(restarts[0].account.code, qr.code);
+            assert.equal(starts.at(-1).useExistingCode, true);
+            assert.equal(starts.at(-1).account.code, qr.code);
         });
         await t.test('settings save reaches persistence and reschedules the manager', async () => {
             const result = await request('/api/settings/save', {

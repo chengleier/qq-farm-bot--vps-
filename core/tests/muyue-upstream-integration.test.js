@@ -18,7 +18,9 @@ test('new upstream HTTP routes have callable provider methods alongside retained
             const file = path.join(dir, entry.name);
             if (entry.isDirectory()) { visit(file); continue; }
             if (!entry.name.endsWith('.ts')) continue;
-            for (const match of fs.readFileSync(file, 'utf8').matchAll(/ctx\.provider\.(\w+)\(/g)) {
+            const text = fs.readFileSync(file, 'utf8');
+            for (const match of text.matchAll(/ctx\.provider\.(\w+)\(/g)) {
+                if (text.includes(`typeof ctx.provider.${match[1]} === 'function'`)) continue;
                 assert.equal(typeof provider[match[1]], 'function', `${entry.name}: ${match[1]}`);
             }
         }
