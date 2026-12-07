@@ -9,6 +9,7 @@ import RanchCansPanel from '@/components/ranch/RanchCansPanel.vue'
 import RanchMarketPanel from '@/components/ranch/RanchMarketPanel.vue'
 import RanchSceneHost from '@/components/ranch/RanchSceneHost.vue'
 import RanchShopPanel from '@/components/ranch/RanchShopPanel.vue'
+import CouponMallPanel from '@/components/shop/CouponMallPanel.vue'
 import DecorationGoodsCard from '@/components/shop/DecorationGoodsCard.vue'
 import MysteryGoodsCard from '@/components/shop/MysteryGoodsCard.vue'
 import PurchaseQuantityModal from '@/components/shop/PurchaseQuantityModal.vue'
@@ -19,6 +20,7 @@ import ShopEmptyState from '@/components/shop/ShopEmptyState.vue'
 import ShopTabToolbar from '@/components/shop/ShopTabToolbar.vue'
 import { createShopAvailability } from '@/composables/shop/useShopAvailability'
 import { useAccountStore } from '@/stores/account'
+import { useCouponMallStore } from '@/stores/coupon-mall'
 import { useSceneStore } from '@/stores/scene'
 import { COUPON_ITEM_ID, DIAMOND_ITEM_ID, GOLD_BEAN_ITEM_ID, GOLD_ITEM_ID, useShopStore } from '@/stores/shop'
 import { useStatusStore } from '@/stores/status'
@@ -29,6 +31,7 @@ import { pickCurrencyBalance } from '@/utils/shop-currency'
 
 const accountStore = useAccountStore()
 const shopStore = useShopStore()
+const couponMallStore = useCouponMallStore()
 const statusStore = useStatusStore()
 const sceneStore = useSceneStore()
 const toast = useToastStore()
@@ -54,9 +57,10 @@ const {
   seedsFromLocalConfig,
 } = storeToRefs(shopStore)
 
-const tab = ref<'seed' | 'decoration' | 'mystery' | 'rare'>('seed')
+const tab = ref<'seed' | 'decoration' | 'mystery' | 'rare' | 'mall'>('seed')
+const couponMallPanel = ref<InstanceType<typeof CouponMallPanel> | null>(null)
 const ascending = ref(true)
-const SHOP_TABS = new Set(['seed', 'decoration', 'mystery', 'rare'])
+const SHOP_TABS = new Set(['seed', 'decoration', 'mystery', 'rare', 'mall'])
 const mysteryAutoBuyEnabled = ref(false)
 // 钻石走 pay 服务单独查询，节流 30s，避免每次进店或切场景都打一次充值接口。
 const diamondBalance = ref<number | null>(null)
@@ -209,10 +213,18 @@ async function refreshAll() {
   // 牧场场景读的是牧场快照，农场商城的价格与限购等切回农场再拉。
   if (!currentAccountId.value || scene.value === 'ranch')
     return
+  if (tab.value === 'mall') {
+    await couponMallPanel.value?.refresh()
+    return
+  }
   await Promise.all([
     shopStore.refreshAll(currentAccountId.value),
     refreshDiamond(),
   ])
+}
+
+async function refreshAllBalances() {
+  await Promise.all([shopStore.refreshAll(currentAccountId.value), refreshDiamond(true), statusStore.fetchStatus(currentAccountId.value)])
 }
 
 async function refreshDiamond(force = false) {
@@ -424,8 +436,8 @@ onMounted(() => {
           <ShopTabToolbar
             v-model:tab="tab"
             :ascending="ascending"
-            :loading="isAnyLoading"
-            :disabled="!currentAccountId"
+            :loading="isAnyLoading || couponMallStore.loading"
+            :disabled="!currentAccountId || couponMallStore.purchasing"
             @toggle-ascending="ascending = !ascending"
             @refresh="refreshAll"
           />
@@ -435,6 +447,8 @@ onMounted(() => {
       <div v-if="!currentAccountId" class="rounded-lg bg-gray-50 p-8 text-center text-sm text-gray-500 dark:bg-gray-900/40 dark:text-gray-400">
         请先选择账号，再查看商城。
       </div>
+
+      <CouponMallPanel v-else-if="tab === 'mall'" ref="couponMallPanel" @purchased="refreshAllBalances" />
 
       <div v-else-if="isAnyLoading && activeIsEmpty" class="rounded-lg bg-gray-50 p-8 text-center text-sm text-gray-500 dark:bg-gray-900/40 dark:text-gray-400">
         正在加载当前分区商品...
