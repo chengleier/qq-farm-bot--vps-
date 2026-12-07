@@ -33,6 +33,7 @@ Update.log
 # IDE
 .codebuddy/
 .idea/
+.openidea/
 .vscode/
 
 # OS

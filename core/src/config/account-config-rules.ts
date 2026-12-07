@@ -42,6 +42,11 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         mystery_shop_allow_diamond: false,
         mystery_shop_arrival_notify: false,
         mystery_shop_purchase_notify: false,
+        // 稀有商店：每天自动看一次广告换架，默认只花金币，钻石位需要单独开启。
+        rare_shop_auto_refresh: false,
+        rare_shop_allow_gold: true,
+        rare_shop_allow_diamond: false,
+        rare_shop_purchase_notify: false,
         sell: true,
         // 新账号默认不施肥：催熟模式拆分后，'smart' 语义变成「普通 + 临熟有机」，
         // 会真的消耗化肥，保持保守默认交给用户主动开启。
@@ -50,6 +55,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         fertilizer_land_types: [...DEFAULT_FERTILIZER_LAND_TYPES],
         fertilizer_smart_seconds: 300,
         skip_own_weed_bug: true,
+        // 默认跟随一键务农清理别人放置的道具（点燃烟花还能拿经验）；
+        // 想留着自己点掉或录屏时再打开这个跳过开关。
+        skip_auto_social_cleanup: false,
         show_manual_fertilizer: true,
         // 以薯换福按本项目保守默认：会改状态的自动动作全部关闭，由用户主动开启。
         yishu_claim_seed: false,

@@ -43,12 +43,22 @@ export interface AutomationConfig extends RanchAutomationConfig {
   mystery_shop_allow_diamond: boolean;
   mystery_shop_arrival_notify: boolean;
   mystery_shop_purchase_notify: boolean;
+  rare_shop_auto_refresh: boolean;
+  rare_shop_allow_gold: boolean;
+  rare_shop_allow_diamond: boolean;
+  rare_shop_purchase_notify: boolean;
   sell: boolean;
   fertilizer: FertilizerMode;
   fertilizer_multi_season: boolean;
   fertilizer_land_types: FertilizerLandType[];
   fertilizer_smart_seconds: number;
   skip_own_weed_bug: boolean;
+  /**
+   * 巡田自动务农时跳过清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱 / 青蛙）。
+   * 关掉自动清理后，这些道具会留在场上等农场主手动点燃，方便和朋友互动；
+   * 但同种道具同时在场上限为 1，不清理就无法继续放置。
+   */
+  skip_auto_social_cleanup: boolean;
   show_manual_fertilizer: boolean;
   // 以薯换福：领种子 / 分享 / 自动按好友收购价卖薯，数值项控制比价频率与分摊风险。
   yishu_claim_seed: boolean;

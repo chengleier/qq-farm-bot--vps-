@@ -62,6 +62,8 @@ async function loadProto(): Promise<void> {
         getResourcePath('proto', 'miscpb.proto'),
         getResourcePath('proto', 'achievepb.proto'),
         getResourcePath('proto', 'giftcode.proto'),
+        getResourcePath('proto', 'closefriendpb.proto'),
+        getResourcePath('proto', 'iaapb.proto'),
     ], { keepCase: true });
 
     for (const name of ['MapleGetGroupReply', 'MapleOperateRequest', 'MapleOperateReply']) {
@@ -164,6 +166,15 @@ async function loadProto(): Promise<void> {
     types.ShopInfoReply = root.lookupType('gamepb.shoppb.ShopInfoReply');
     types.BuyGoodsRequest = root.lookupType('gamepb.shoppb.BuyGoodsRequest');
     types.BuyGoodsReply = root.lookupType('gamepb.shoppb.BuyGoodsReply');
+    for (const name of [
+        'RefreshShopInfoRequest', 'RefreshShopInfoReply', 'RefreshShopBuyRequest', 'RefreshShopBuyReply',
+        'RefreshShopRefreshedNotify',
+    ]) {
+        types[name] = root.lookupType(`gamepb.shoppb.${name}`);
+    }
+    for (const name of ['RequestAdRequest', 'RequestAdReply', 'ReportAdRequest', 'ReportAdReply']) {
+        types[name] = root.lookupType(`gamepb.iaapb.${name}`);
+    }
     types.GetMonthCardInfosRequest = root.lookupType('gamepb.mallpb.GetMonthCardInfosRequest');
     types.GetMonthCardInfosReply = root.lookupType('gamepb.mallpb.GetMonthCardInfosReply');
     types.ClaimMonthCardRewardRequest = root.lookupType('gamepb.mallpb.ClaimMonthCardRewardRequest');
@@ -430,6 +441,50 @@ async function loadProto(): Promise<void> {
     types.CoreItem = root.lookupType('corepb.Item');
     types.GiftCodeRedeemRequest = root.lookupType('gamepb.giftcode.RedeemGiftCodeRequest');
     types.GiftCodeRedeemReply = root.lookupType('gamepb.giftcode.RedeemGiftCodeReply');
+
+    // 密友（CloseFriendService）：关系、申请、候选、互助记录、每周额度与写操作。
+    types.FarmSocialEvent = root.lookupType('gamepb.plantpb.FarmSocialEvent');
+    for (const name of [
+        'CheckIntimacyWeeklyLimitRequest',
+        'CheckIntimacyWeeklyLimitReply',
+        'CloseFriendStats',
+        'CloseFriend',
+        'GetCloseFriendsRequest',
+        'GetCloseFriendsReply',
+        'CloseFriendApplication',
+        'GetCloseFriendApplicationsRequest',
+        'GetCloseFriendApplicationsReply',
+        'CloseFriendCandidate',
+        'GetCloseFriendCandidatesRequest',
+        'GetCloseFriendCandidatesReply',
+        'CloseFriendRelationState',
+        'CloseFriendBrief',
+        'CloseFriendInteraction',
+        'GetCloseFriendInteractionsRequest',
+        'GetCloseFriendInteractionsReply',
+        'CloseFriendIntimacyChangeNotify',
+        'ApplyCloseFriendRequest',
+        'ApplyCloseFriendReply',
+        'AcceptCloseFriendRequest',
+        'AcceptCloseFriendReply',
+        'RejectCloseFriendRequest',
+        'RejectCloseFriendReply',
+        'DissolveCloseFriendRequest',
+        'DissolveCloseFriendReply',
+        'CloseFriendResult',
+        'ClaimCloseFriendRewardRequest',
+        'ClaimCloseFriendRewardReply',
+        'SetCloseFriendRemarkRequest',
+        'SetCloseFriendRemarkReply',
+        'MarkCloseFriendApplicationsViewedRequest',
+        'MarkCloseFriendApplicationsViewedReply',
+        'MarkCloseFriendCandidatesViewedRequest',
+        'MarkCloseFriendCandidatesViewedReply',
+        'MarkCloseFriendInteractionsViewedRequest',
+        'MarkCloseFriendInteractionsViewedReply',
+    ]) {
+        types[name] = root.lookupType(`gamepb.closefriendpb.${name}`);
+    }
 
     // 分享（补充）
     types.GetInviteAwardRequest = root.lookupType('gamepb.sharepb.GetInviteAwardRequest');

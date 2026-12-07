@@ -67,6 +67,10 @@ export interface AutomationConfig {
   mystery_shop_allow_gold?: boolean
   mystery_shop_allow_coupon?: boolean
   mystery_shop_allow_gold_bean?: boolean
+  rare_shop_auto_refresh?: boolean
+  rare_shop_allow_gold?: boolean
+  rare_shop_allow_diamond?: boolean
+  rare_shop_purchase_notify?: boolean
   fertilizer?: string
   fertilizer_multi_season?: boolean
   fertilizer_land_types?: string[]
@@ -96,6 +100,7 @@ export interface AutomationConfig {
   friend_help_exp_limit?: boolean
   golden_bug_clear?: boolean
   skip_own_weed_bug?: boolean
+  skip_auto_social_cleanup?: boolean
 }
 
 export interface IntervalsConfig {
