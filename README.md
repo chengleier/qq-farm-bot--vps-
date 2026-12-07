@@ -1,5 +1,5 @@
 # QQ Farm Bot · 微信自动刷新合并版
-
+上游切换https://github.com/muyuewang/qq-farm-bot-404 本次额外修复合并后没有点券商城，掉线重登默认1分钟修改到5分钟，随缘更新，
 - GitHub 默认使用 `core/Dockerfile` 从源码构建，下载仓库后可直接 `docker compose build`；本地 ZIP 默认使用 `core/Dockerfile.nas` 和已编译前后端，减少 NAS 构建耗时。
 - 微信账号运行时每 30 分钟续期凭证，默认每 60 分钟换码；掉线后等待 5 分钟尝试重登。
 - 手动停止或删除账号会取消自动任务；重新扫码的凭证优先于尚未结束的旧刷新请求。
