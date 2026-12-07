@@ -1,0 +1,40 @@
+name: Build precompiled NAS package
+on:
+  push:
+    branches: [codex/nas-package-20261207-fixes]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install workspace dependencies
+        run: |
+          npm install --global pnpm@10.30.2
+          pnpm install --frozen-lockfile
+      - name: Typecheck and build production outputs
+        run: |
+          pnpm --filter @qq-farm-bot/session-contract build
+          pnpm --filter qq-farm-bot-web typecheck
+          pnpm build
+      - name: Verify icons and retained refresh behavior
+        run: |
+          node --test core/tests/*.test.js
+          node --test web/tests/*.test.mjs
+          node tools/verify-nas-package.cjs
+      - name: Record and package build products
+        run: |
+          git rev-parse HEAD > build-commit.txt
+          node --version > build-runtime.txt
+          tar -czf nas-build-products.tar.gz core/dist core/client.js web/dist packages/session-contract/dist build-commit.txt build-runtime.txt tools/nas-production-verification.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nas-build-products-20261207-fixes
+          path: nas-build-products.tar.gz
+          compression-level: 0
+          retention-days: 14
