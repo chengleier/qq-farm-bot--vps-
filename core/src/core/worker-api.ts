@@ -87,9 +87,11 @@ export class WorkerApiDispatcher {
                     break;
                 case 'getFriends':
                     result = await getFriendsList(args[0] === true, 'normal', args[1] === true);
+                    if (args[2] === true) result = { data: result, partial: d.services.isFriendsListPartial() };
                     break;
                 case 'getFriendsCache':
                     result = getFriendsListCacheOnly();
+                    if (args[0] === true) result = { data: result, partial: d.services.isFriendsListPartial() };
                     break;
                 case 'clearFriendsCache':
                     require('../services/friend').clearFriendsListCache();

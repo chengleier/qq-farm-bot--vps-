@@ -72,7 +72,7 @@ test('scan code is used once, credentials renew every 30 minutes and next refres
     assert.equal(f.restarts[0].code, 'code-2');
 });
 
-test('kickout schedules one recovery after one minute and fetches a fresh code', async () => {
+test('kickout schedules one recovery after five minutes and fetches a fresh code', async () => {
     const f = fixture();
     await f.service.startAccount(f.account, true);
     f.setRunning(false);
@@ -80,7 +80,7 @@ test('kickout schedules one recovery after one minute and fetches a fresh code',
     const task = f.tasks.get('relogin_1');
     f.service.scheduleRelogin('1', 'disconnect:duplicate');
     assert.equal(f.tasks.get('relogin_1'), task);
-    assert.equal(task.ms, 60_000);
+    assert.equal(task.ms, 5 * 60_000);
     await f.run('relogin_1');
     assert.equal(f.restarts.length, 1);
     assert.equal(f.restarts[0].code, 'code-1');

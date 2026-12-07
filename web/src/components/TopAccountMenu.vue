@@ -221,7 +221,7 @@ function updateDropdownPos() {
 
 function onMenuFocusout(event: FocusEvent) {
   const next = event.relatedTarget as Node | null
-  if (!menuSurface.value?.contains(next) && !triggerRef.value?.contains(next))
+  if (next && !menuSurface.value?.contains(next) && !triggerRef.value?.contains(next))
     showAccountDropdown.value = false
 }
 

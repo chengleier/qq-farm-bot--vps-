@@ -176,11 +176,11 @@ function createAutoCodeRefreshService(deps: any) {
         // A single delayed recovery per account; duplicate terminal IPC events
         // do not postpone it or issue concurrent one-use game codes.
         pendingRelogins.add(id);
-        scheduler.setTimeoutTask(`relogin_${id}`, 60_000, () => {
+        scheduler.setTimeoutTask(`relogin_${id}`, 5 * 60_000, () => {
             pendingRelogins.delete(id);
             return refreshAccountCode(id, reason);
         });
-        report(id, 'auto_relogin_scheduled', '掉线后将在 1 分钟后自动换码重登', { reason });
+        report(id, 'auto_relogin_scheduled', '掉线后将在 5 分钟后自动换码重登', { reason });
         return true;
     }
 

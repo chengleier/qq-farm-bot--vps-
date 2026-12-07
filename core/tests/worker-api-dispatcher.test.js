@@ -83,3 +83,22 @@ test('all dispatcher cases terminate before the next case', () => {
     if (current && !terminated()) unterminated.push(current);
     assert.deepEqual(unterminated, []);
 });
+
+test('friend list and cache preserve the admin response shape without changing internal callers', async () => {
+    const friends = [{ gid: 123 }];
+    const { dispatcher, sent } = createDispatcher({
+        services: {
+            getFriendsList: async () => friends,
+            getFriendsListCacheOnly: () => friends,
+            isFriendsListPartial: () => true,
+        },
+    });
+    await dispatcher.handle({ id: 'live', method: 'getFriends', args: [true, true, true] });
+    await dispatcher.handle({ id: 'cache', method: 'getFriendsCache', args: [true] });
+    await dispatcher.handle({ id: 'internal', method: 'getFriends', args: [false, true] });
+    assert.deepEqual(sent.map(response => response.result), [
+        { data: friends, partial: true },
+        { data: friends, partial: true },
+        friends,
+    ]);
+});

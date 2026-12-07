@@ -997,7 +997,7 @@ const workerApiDispatcher = new (require('./worker-api').WorkerApiDispatcher)({
     getDailyGiftOverview,
     getSchedulerRegistrySnapshot,
     services: {
-        getLandsDetail, getFriendsList, getFriendsListCacheOnly, getFriendLandsDetail,
+        getLandsDetail, getFriendsList, getFriendsListCacheOnly, isFriendsListPartial, getFriendLandsDetail,
         getInteractRecords, doFriendOperation, deleteFriend, getAvailableSeeds, purchaseSeed,
         autoBuyFertilizer, checkAndBuyFertilizerBoth, runFarmOperation, fertilizeOwnLand,
         getDailyGiftOverview,
