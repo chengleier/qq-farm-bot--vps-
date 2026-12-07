@@ -13,7 +13,7 @@ test('稀有商店沿用本项目组件体系，不使用参考仓库的 Naive �
     assert.ok(exists('web/src/components/shop/RareShopPanel.vue'))
     assert.match(panel, /BaseButton/)
     assert.match(panel, /PurchaseQuantityModal/)
-    assert.match(panel, /ConfirmModal/)
+    assert.match(panel, /看广告刷新/); assert.match(panel, /重新读取/)
     assert.match(panel, /ShopEmptyState/)
     assert.doesNotMatch(panel, /from 'naive-ui/)
     assert.doesNotMatch(panel, /NCard|NModal/)
