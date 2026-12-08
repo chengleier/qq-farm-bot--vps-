@@ -82,6 +82,7 @@ function getConfigSnapshot(accountId?: unknown): AccountConfig & { ui: typeof gl
         preferredSeedId: cfg.preferredSeedId,
         intervals: { ...cfg.intervals },
         friendQuietHours: { ...cfg.friendQuietHours },
+        friendStealQuietHours: { ...cfg.friendStealQuietHours },
         knownFriendGids: [...(cfg.knownFriendGids || [])],
         knownFriendGidSyncCooldownSec: cfg.knownFriendGidSyncCooldownSec,
         friendsListCacheTtlSec: cfg.friendsListCacheTtlSec,
@@ -232,6 +233,10 @@ function getIntervals(accountId?: unknown): IntervalConfig {
 
 function getFriendQuietHours(accountId?: unknown): QuietHoursConfig {
     return { ...getAccountConfigSnapshot(accountId).friendQuietHours };
+}
+
+function getFriendStealQuietHours(accountId?: unknown): QuietHoursConfig {
+    return { ...getAccountConfigSnapshot(accountId).friendStealQuietHours };
 }
 
 function getKnownFriendGids(accountId?: unknown): number[] {
@@ -424,6 +429,7 @@ module.exports = {
     getBagSeedFallbackStrategy,
     getIntervals,
     getFriendQuietHours,
+    getFriendStealQuietHours,
     getKnownFriendGids,
     setKnownFriendGids,
     getKnownFriendGidSyncCooldownSec,

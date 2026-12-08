@@ -43,6 +43,7 @@ const {
 const {
     visitFriend,
     inFriendQuietHours,
+    inFriendStealQuietHours,
     cacheFriendsListFromReply,
     clearFriendsListCache,
 } = require('./visit-strategy');
@@ -299,7 +300,7 @@ export async function checkFriends(options: CheckFriendsOptions = {}): Promise<b
     const ignoreExpLimit: boolean = options.ignoreExpLimit || false;
 
     const effectiveHelpEnabled: boolean = onlyHelp ? true : (onlySteal || onlyBad ? false : helpEnabled);
-    const effectiveStealEnabled: boolean = onlySteal ? true : (onlyHelp || onlyBad ? false : stealEnabled);
+    const effectiveStealEnabled: boolean = (onlySteal ? true : (onlyHelp || onlyBad ? false : stealEnabled)) && !inFriendStealQuietHours();
     const effectiveBadEnabled: boolean = onlyBad ? true : (onlyHelp || onlySteal ? false : badEnabled);
 
     const hasAnyFriendOp: boolean = effectiveHelpEnabled || effectiveStealEnabled || effectiveBadEnabled;
@@ -412,7 +413,7 @@ export async function checkFriends(options: CheckFriendsOptions = {}): Promise<b
             try {
                 await runExclusiveAutomationTask('friend_visit', async () => {
                     if (!canContinue() || !canScanFriend(target.gid) || getFriendBlacklist(accountId).includes(target.gid)) return;
-                    const allowSteal = target.wantSteal && isAutomationOn('friend_steal');
+                    const allowSteal = target.wantSteal && isAutomationOn('friend_steal') && !inFriendStealQuietHours();
                     const allowHelp = target.wantHelp && isAutomationOn('friend_help');
                     const allowBad = target.wantBad && isAutomationOn('friend_bad');
                     if (!allowSteal && !allowHelp && !allowBad) return;

@@ -412,6 +412,7 @@ function createDataProvider(options: DataProviderOptions) {
                 'autoCodeRefresh',
                 'intervals',
                 'friendQuietHours',
+                'friendStealQuietHours',
                 'stealDelaySeconds',
                 'plantOrderRandom',
                 'plantDelaySeconds',

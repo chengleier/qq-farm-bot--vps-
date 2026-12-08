@@ -1,7 +1,7 @@
 name: Build precompiled NAS package
 on:
   push:
-    branches: [codex/nas-package-20261208-mall]
+    branches: [main, codex/nas-package-20261208-quiet]
 permissions:
   contents: read
 jobs:
@@ -34,7 +34,7 @@ jobs:
           tar -czf nas-build-products.tar.gz core/dist core/client.js web/dist packages/session-contract/dist build-commit.txt build-runtime.txt tools/nas-production-verification.json
       - uses: actions/upload-artifact@v4
         with:
-          name: nas-build-products-20261208-mall
+          name: nas-build-products-20261208-quiet
           path: nas-build-products.tar.gz
           compression-level: 0
           retention-days: 14

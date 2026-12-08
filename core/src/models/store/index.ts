@@ -23,6 +23,7 @@ module.exports = {
     getBagSeedFallbackStrategy: accountConfig.getBagSeedFallbackStrategy,
     getIntervals: accountConfig.getIntervals,
     getFriendQuietHours: accountConfig.getFriendQuietHours,
+    getFriendStealQuietHours: accountConfig.getFriendStealQuietHours,
     getKnownFriendGids: accountConfig.getKnownFriendGids,
     setKnownFriendGids: accountConfig.setKnownFriendGids,
     getKnownFriendGidSyncCooldownSec: accountConfig.getKnownFriendGidSyncCooldownSec,

@@ -71,6 +71,12 @@ export interface AutomationConfig {
   rare_shop_allow_gold?: boolean
   rare_shop_allow_diamond?: boolean
   rare_shop_purchase_notify?: boolean
+  // 好友互动自动化：主开关 + 子开关 + 选定好友的 GID 列表（普通好友即可）。
+  close_friend_auto_enabled?: boolean
+  close_friend_auto_interval_minutes?: number
+  close_friend_auto_place_item?: boolean
+  close_friend_auto_claim_reward?: boolean
+  close_friend_auto_gids?: number[]
   fertilizer?: string
   fertilizer_multi_season?: boolean
   fertilizer_land_types?: string[]
@@ -156,6 +162,7 @@ export interface SettingsState {
   autoAcceptFriendMinLevel: number
   intervals: IntervalsConfig
   friendQuietHours: FriendQuietHoursConfig
+  friendStealQuietHours: FriendQuietHoursConfig
   automation: AutomationConfig
   ui: UIConfig
   offlineReminder: OfflineConfig
@@ -205,6 +212,7 @@ export const useSettingStore = defineStore('setting', () => {
     autoAcceptFriendMinLevel: 0,
     intervals: {},
     friendQuietHours: { enabled: false, start: '23:00', end: '07:00' },
+    friendStealQuietHours: { enabled: false, start: '23:00', end: '07:00' },
     automation: {},
     ui: {},
     offlineReminder: createDefaultOfflineReminder(),
@@ -236,6 +244,7 @@ export const useSettingStore = defineStore('setting', () => {
       autoAcceptFriendMinLevel: 0,
       intervals: {},
       friendQuietHours: { enabled: false, start: '23:00', end: '07:00' },
+      friendStealQuietHours: { enabled: false, start: '23:00', end: '07:00' },
       automation: {},
       ui: {},
       offlineReminder: createDefaultOfflineReminder(),
@@ -269,6 +278,7 @@ export const useSettingStore = defineStore('setting', () => {
         settings.value.prioritizeGrowthTasks = d.prioritizeGrowthTasks === true
         settings.value.intervals = d.intervals || {}
         settings.value.friendQuietHours = d.friendQuietHours || { enabled: false, start: '23:00', end: '07:00' }
+        settings.value.friendStealQuietHours = d.friendStealQuietHours || { enabled: false, start: '23:00', end: '07:00' }
         settings.value.automation = d.automation || {}
         settings.value.ui = d.ui || {}
         settings.value.autoAcceptFriendMinLevel = d.autoAcceptFriendMinLevel ?? 0
@@ -306,6 +316,7 @@ export const useSettingStore = defineStore('setting', () => {
         autoAcceptFriendMinLevel: newSettings.autoAcceptFriendMinLevel ?? 0,
         intervals: newSettings.intervals,
         friendQuietHours: newSettings.friendQuietHours,
+        friendStealQuietHours: newSettings.friendStealQuietHours,
         fertilizerBuyOrganicCount: newSettings.fertilizerBuyOrganicCount ?? 10,
         fertilizerBuyOrganicThresholdHours: newSettings.fertilizerBuyOrganicThresholdHours ?? 10,
         fertilizerBuyNormalCount: newSettings.fertilizerBuyNormalCount ?? 10,

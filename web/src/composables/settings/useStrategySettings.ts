@@ -43,6 +43,7 @@ export function useStrategySettings({
     bagSeedFallbackStrategy: 'level',
     intervals: { farmMin: 2, farmMax: 5, helpMin: 10, helpMax: 15 },
     friendQuietHours: { enabled: false, start: '23:00', end: '07:00' },
+    friendStealQuietHours: { enabled: false, start: '23:00', end: '07:00' },
   })
 
   const plantingStrategyOptions = [
@@ -132,6 +133,7 @@ export function useStrategySettings({
         bagSeedFallbackStrategy: settings.value.bagSeedFallbackStrategy ?? 'level',
         intervals: settings.value.intervals,
         friendQuietHours: settings.value.friendQuietHours,
+        friendStealQuietHours: settings.value.friendStealQuietHours,
       }))
     }
   }

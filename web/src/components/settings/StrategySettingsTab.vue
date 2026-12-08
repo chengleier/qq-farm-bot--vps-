@@ -27,6 +27,11 @@ interface StrategySettings {
     start: string
     end: string
   }
+  friendStealQuietHours: {
+    enabled: boolean
+    start: string
+    end: string
+  }
 }
 
 withDefaults(defineProps<{

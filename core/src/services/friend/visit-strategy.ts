@@ -7,6 +7,7 @@ const { getPlantName, getPlantById } = require('../../config/gameConfig');
 const {
     isAutomationOn,
     getFriendQuietHours,
+    getFriendStealQuietHours,
     getFriendBlacklist,
     getPlantBlacklist,
     getFriendsListCacheTtlSec,
@@ -216,6 +217,22 @@ export function parseTimeToMinutes(timeStr: string): number | null {
 
 export function inFriendQuietHours(now?: Date): boolean {
     const cfg: any = getFriendQuietHours();
+    if (!cfg || !cfg.enabled) return false;
+
+    const start: number | null = parseTimeToMinutes(cfg.start);
+    const end: number | null = parseTimeToMinutes(cfg.end);
+    if (start === null || end === null) return false;
+
+    const cur: number = now instanceof Date
+        ? getSystemClockMinutes(now.getTime())
+        : getSystemClockMinutes();
+    if (start === end) return true; // 起止相同视为全天静默
+    if (start < end) return cur >= start && cur < end;
+    return cur >= start || cur < end; // 跨天时段
+}
+
+export function inFriendStealQuietHours(now?: Date): boolean {
+    const cfg: any = getFriendStealQuietHours();
     if (!cfg || !cfg.enabled) return false;
 
     const start: number | null = parseTimeToMinutes(cfg.start);
@@ -770,7 +787,7 @@ export async function visitFriend(
     const allowBad: boolean = options.allowBad !== false;
     const ignoreExpLimit: boolean = !!options.ignoreExpLimit;
 
-    const stealEnabled: boolean = allowSteal && !!isAutomationOn('friend_steal');
+    const stealEnabled: boolean = allowSteal && !!isAutomationOn('friend_steal') && !inFriendStealQuietHours();
     const badEnabled: boolean = allowBad && !!isAutomationOn('friend_bad');
     const stopWhenExpLimit: boolean = !!isAutomationOn('friend_help_exp_limit') && !ignoreExpLimit;
     if (!stopWhenExpLimit) schedulerRef().setCanGetHelpExp(true);
@@ -849,7 +866,7 @@ export async function visitFriend(
         }
 
         // 2. 偷菜操作
-        if (stealEnabled && status.stealable.length > 0) {
+        if (stealEnabled && !inFriendStealQuietHours() && status.stealable.length > 0) {
             const targetLands: number[] = status.stealable;
 
             let ok: number = 0;
@@ -867,6 +884,7 @@ export async function visitFriend(
                 if (isInvalidFriendAccessError(error, true)) throw error;
                 // 批量失败，降级为单个
                 for (const landId of targetLands) {
+                    if (inFriendStealQuietHours()) break;
                     try {
                         await stealHarvest(gid, [landId]);
                         ok++;
