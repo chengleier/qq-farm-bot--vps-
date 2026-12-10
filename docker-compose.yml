@@ -11,6 +11,8 @@ services:
     pull_policy: build
     container_name: qq-farm-bot-refresh
     restart: unless-stopped
+        sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
     ports:
       - "${PORT:-3007}:3007"
     depends_on:
@@ -21,6 +23,7 @@ services:
       - qq-farm-runtime:/app/runtime
     environment:
       - TZ=${TZ:-Asia/Shanghai}
+      - NODE_OPTIONS=--dns-result-order=ipv4first
       - NODE_ENV=production
       - ADMIN_PORT=3007
       - FARM_DATA_DIR=/app/core/data
