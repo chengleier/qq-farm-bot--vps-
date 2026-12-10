@@ -47,7 +47,7 @@ function pskClientHello(ticket: Buffer, timestamp: number) {
     ]);
     return hs(0x01, body);
 }
-async function socket(host: string, port: number, timeout = 5000) {
+async function socket(host: string, port: number, timeout = 30000) {
     const s = net.createConnection({ host, port });
     const chunks: Buffer[] = [];
     let ended = false;
@@ -164,7 +164,7 @@ export async function getNativeWxLoginCode(loginBuffer: string, appId: string): 
     for (const t of (await targets('long')).slice(0, 12)) {
         let c: Awaited<ReturnType<typeof socket>> | undefined;
         try {
-            c = await socket(t.ip, t.port, 5000);
+            c = await socket(t.ip, t.port, 30000);
             const a = ecdh(); const b = ecdh(); const hello = ch(a.pub, b.pub);
             await c.send(rec(0x16, hello));
             const sh = await c.take();
