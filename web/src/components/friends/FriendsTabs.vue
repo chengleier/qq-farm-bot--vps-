@@ -30,6 +30,6 @@ const options = computed<SegmentedOption[]>(() => props.tabs.map((tab) => {
 <template>
   <!-- 和全站其它分区用同一个分段控件，不再单独维护一套下划线页签 -->
   <div class="mb-4 min-w-0 overflow-x-auto">
-    <SegmentedTabs v-model="activeTab" :options="options" aria-label="好友分区" />
+    <SegmentedTabs class="w-max flex-nowrap" v-model="activeTab" :options="options" aria-label="好友分区" />
   </div>
 </template>
