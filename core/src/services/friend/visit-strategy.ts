@@ -6,6 +6,7 @@ const { PlantPhase } = require('../../config/config');
 const { getPlantName, getPlantById } = require('../../config/gameConfig');
 const {
     isAutomationOn,
+    getAutomation,
     getFriendQuietHours,
     getFriendStealQuietHours,
     getFriendBlacklist,
@@ -923,9 +924,38 @@ export async function visitFriend(
 
             if (!schedulerRef().isBadOperationLimitReached() && status.canPutBug.length > 0) {
                 const remaining: number = schedulerRef().getRemainingBadOperationTimes();
-                const toProcess: number[] = status.canPutBug.slice(0, remaining);
-                const ok: number = await putInsects(gid, toProcess);
-                if (ok > 0) { actions.push(`放虫${ok}`); totalActions.putBug += ok; }
+                let toProcess: number[] = status.canPutBug.slice(0, remaining);
+
+                // 黄金虫优先；已经放黄金虫的地块不再叠普通虫。
+                if (toProcess.length > 0 && isAutomationOn('friend_golden_bug')) {
+                    const { resolveGoldenBugTargets, placeGoldenBugs } = require('./golden-bug');
+                    const automation: any = getAutomation();
+                    const goldenTargets: number[] = await resolveGoldenBugTargets(
+                        toProcess,
+                        toNum(automation?.goldenBugKeepCount),
+                        toNum(automation?.goldenBugRoundLimit),
+                    );
+                    if (goldenTargets.length > 0) {
+                        try {
+                            const placed: { applied: number[] } = await placeGoldenBugs(gid, lands, goldenTargets);
+                            if (placed.applied.length > 0) {
+                                actions.push(`黄金虫${placed.applied.length}`);
+                                totalActions.putBug += placed.applied.length;
+                                const done = new Set<number>(placed.applied);
+                                toProcess = toProcess.filter((id: number) => !done.has(id));
+                            }
+                        } catch (e: any) {
+                            logWarn('好友', `${name}: 放黄金虫失败 ${e.message}`, {
+                                module: 'friend', event: '放黄金虫', result: 'error', friendName: name, friendGid: gid,
+                            });
+                        }
+                    }
+                }
+
+                if (toProcess.length > 0) {
+                    const ok: number = await putInsects(gid, toProcess);
+                    if (ok > 0) { actions.push(`放虫${ok}`); totalActions.putBug += ok; }
+                }
                 await randomDelay(500, 800);
             }
         }
