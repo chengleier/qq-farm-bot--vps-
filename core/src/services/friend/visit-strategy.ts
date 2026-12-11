@@ -9,6 +9,7 @@ const {
     getFriendQuietHours,
     getFriendStealQuietHours,
     getFriendBlacklist,
+    getStealBlacklist,
     getPlantBlacklist,
     getFriendsListCacheTtlSec,
 } = require('../../models/store');
@@ -160,7 +161,6 @@ function getFriendsListCacheTtlMs(): number {
 }
 
 // ============ 错误处理 ============
-
 function addFriendToBlacklist(friendGid: any, friendName: string, reason: string = ''): boolean {
     const gid: number = toNum(friendGid);
     if (!gid) return false;
@@ -205,7 +205,6 @@ export function handleFriendAccessError(friendGid: any, friendName: string, erro
 }
 
 // ============ 安静时段 ============
-
 export function parseTimeToMinutes(timeStr: string): number | null {
     const m: RegExpMatchArray | null = String(timeStr || '').match(/^(\d{1,2}):(\d{1,2})$/);
     if (!m) return null;
@@ -254,7 +253,6 @@ export function inFarmQuietHours(now?: Date): boolean {
 }
 
 // ============ 好友土地分析 ============
-
 interface AnalyzeResult {
     stealable: number[];
     stealableInfo: any[];
@@ -351,7 +349,6 @@ export function analyzeFriendLands(lands: any[], myGid: number, friendName: stri
 }
 
 // ============ 好友列表与土地详情 ============
-
 export type FriendPetState = 'protect' | 'other' | 'none' | 'unknown';
 
 /**
@@ -381,6 +378,10 @@ function withFriendPetView(list: any[]): any[] {
 
 /**
  * 获取好友列表 (供面板)
+ *
+ * 只按 GID 排除自己，不按昵称过滤：微信侧没设昵称的好友会被游戏自动赋名「小小农夫」，
+ * 按名字剔掉会把这类真实好友整批丢掉（面板看不到、也不会去偷菜/帮忙）。
+ * 排除自己本来就靠 GID，昵称那一刀是多余的，而且牧场好友列表从来没有这条判断。
  */
 export function cacheFriendsListFromReply(reply: any): any[] {
     const selfGid: number = getUserState().gid;
@@ -524,7 +525,6 @@ export async function getFriendLandsDetail(friendGid: number, propagateErrors: b
 }
 
 // ============ 批量操作与面板操作 ============
-
 export async function runBatchWithFallback(
     ids: number[],
     batchFn: (ids: number[]) => Promise<any>,
@@ -755,7 +755,6 @@ export async function doFriendOperation(friendGid: any, opType: string, propagat
 }
 
 // ============ 拜访好友 ============
-
 interface VisitResult {
     acted: boolean;
     entered: boolean;
@@ -865,8 +864,14 @@ export async function visitFriend(
             }
         }
 
-        // 2. 偷菜操作
-        if (stealEnabled && !inFriendStealQuietHours() && status.stealable.length > 0) {
+        // 2. 偷菜操作。静默及不偷名单只影响自动偷菜，不影响好友帮助。
+        let stealAllowedNow = stealEnabled && !inFriendStealQuietHours();
+        if (stealAllowedNow) {
+            try {
+                if (getStealBlacklist(accountId).includes(gid)) stealAllowedNow = false;
+            } catch { stealAllowedNow = false; }
+        }
+        if (stealAllowedNow && status.stealable.length > 0) {
             const targetLands: number[] = status.stealable;
 
             let ok: number = 0;
@@ -941,7 +946,6 @@ export async function visitFriend(
 }
 
 // ============ 缓存管理 ============
-
 export function clearFriendsListCache(): void {
     friendsListGeneration++;
     friendsListCache = null;
