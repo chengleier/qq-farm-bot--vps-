@@ -37,6 +37,6 @@ test('自动偷菜计划、加锁后、批量请求前及逐块重试均检查�
     const scheduler = fs.readFileSync(path.join(__dirname,'../src/services/friend/scheduler.ts'),'utf8');
     assert.match(scheduler,/effectiveStealEnabled[^\n]+!inFriendStealQuietHours\(\)/);
     assert.match(scheduler,/const allowSteal[^\n]+!inFriendStealQuietHours\(\)/);
-    assert.match(ts,/if \(stealEnabled && !inFriendStealQuietHours\(\) && status.stealable.length/);
+    assert.match(ts,/let stealAllowedNow = stealEnabled && !inFriendStealQuietHours\(\)/);
     assert.match(ts,/for \(const landId of targetLands\) \{\s*if \(inFriendStealQuietHours\(\)\) break/);
 });

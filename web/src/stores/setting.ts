@@ -173,6 +173,12 @@ export interface SettingsState {
   fertilizerBuyCheckIntervalMinutes: number
   goldenBugKeepCount: number
   goldenBugRoundLimit: number
+  /** 同一轮两位好友之间的偷菜间隔（秒，0–300）。 */
+  stealDelaySeconds: number
+  /** 成熟后延迟 N 分钟才偷（0–1440，0 = 成熟即偷）。 */
+  stealMatureDelayMinutes: number
+  /** 不偷的好友 gid 名单（只读展示，供摘要显示人数；写入走名单端点）。 */
+  stealBlacklist: number[]
 }
 
 function createDefaultOfflineReminder(): OfflineConfig {
@@ -223,6 +229,9 @@ export const useSettingStore = defineStore('setting', () => {
     fertilizerBuyCheckIntervalMinutes: 30,
     goldenBugKeepCount: 0,
     goldenBugRoundLimit: 24,
+    stealDelaySeconds: 0,
+    stealMatureDelayMinutes: 0,
+    stealBlacklist: [],
   })
   const loading = ref(false)
   let fetchRequestId = 0
@@ -255,6 +264,9 @@ export const useSettingStore = defineStore('setting', () => {
       fertilizerBuyCheckIntervalMinutes: 30,
       goldenBugKeepCount: 0,
       goldenBugRoundLimit: 24,
+      stealDelaySeconds: 0,
+      stealMatureDelayMinutes: 0,
+      stealBlacklist: [],
     }
     loading.value = false
   }
@@ -290,6 +302,9 @@ export const useSettingStore = defineStore('setting', () => {
         settings.value.fertilizerBuyCheckIntervalMinutes = d.fertilizerBuyCheckIntervalMinutes ?? 30
         settings.value.goldenBugKeepCount = d.goldenBugKeepCount ?? 0
         settings.value.goldenBugRoundLimit = d.goldenBugRoundLimit ?? 24
+        settings.value.stealDelaySeconds = d.stealDelaySeconds ?? 0
+        settings.value.stealMatureDelayMinutes = d.stealMatureDelayMinutes ?? 0
+        settings.value.stealBlacklist = Array.isArray(d.stealBlacklist) ? d.stealBlacklist : []
         settings.value.bagSeedPriority = d.bagSeedPriority ?? []
         settings.value.bagSeedKnownIds = d.bagSeedKnownIds ?? []
         settings.value.bagSeedFallbackStrategy = d.bagSeedFallbackStrategy ?? 'level'
@@ -324,6 +339,8 @@ export const useSettingStore = defineStore('setting', () => {
         fertilizerBuyCheckIntervalMinutes: newSettings.fertilizerBuyCheckIntervalMinutes ?? 30,
         goldenBugKeepCount: newSettings.goldenBugKeepCount ?? 0,
         goldenBugRoundLimit: newSettings.goldenBugRoundLimit ?? 24,
+        stealDelaySeconds: newSettings.stealDelaySeconds ?? 0,
+        stealMatureDelayMinutes: newSettings.stealMatureDelayMinutes ?? 0,
       }
 
       const { data: saveResult } = await api.post('/api/settings/save', settingsPayload, {
