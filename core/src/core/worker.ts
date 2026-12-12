@@ -23,6 +23,7 @@ const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/s
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
+const { startTravelTimer } = require('../services/travel-auto');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { ATTRIBUTION_LOGIN_SYNC, observeBalance: observeLedgerBalance } = require('../services/currency-ledger');
@@ -525,6 +526,7 @@ async function runStartupSequence(canContinue: () => boolean = () => session.log
         // 登录串行部分跑完，才挂上主循环和后续周期性定时器，避免启动期任务叠跑。
         startBusinessLoops();
         startSolarTermClaimTimer();
+        startTravelTimer(workerScheduler, () => session.loginReady);
     } catch (e: any) {
         log('系统', `登录启动序列执行失败: ${e.message}`, { module: 'system', event: '启动序列', result: 'error' });
     }
@@ -815,6 +817,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {  
                 });
             }
             startYishuTimer(workerScheduler, () => session.loginReady);
+            startTravelTimer(workerScheduler, () => session.loginReady);
         }
     }
 
