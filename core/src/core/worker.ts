@@ -22,7 +22,6 @@ const { isRanchMarketEnabled, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../co
 const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
-const { startYishuTimer } = require('../services/yishuhuanfu-auto');
 const { startTravelTimer } = require('../services/travel-auto');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
@@ -816,8 +815,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {  
                     runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
                 });
             }
-            startYishuTimer(workerScheduler, () => session.loginReady);
-            startTravelTimer(workerScheduler, () => session.loginReady);
+                startTravelTimer(workerScheduler, () => session.loginReady);
         }
     }
 
