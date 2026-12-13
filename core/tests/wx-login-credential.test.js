@@ -155,6 +155,34 @@ test('confirm 保留 refresh token 与有效期，且仍能获取昵称', async 
     }
 });
 
+
+test('OAuth 回调 HTTP 403 显示有限脱敏详情，不把授权码原样记录', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+        status: 403,
+        headers: new Headers(),
+        arrayBuffer: async () => Buffer.from('{"code":403,"message":"risk denied code=secret-code"}'),
+    });
+    try {
+        await assert.rejects(
+            () => new WxLoginService().confirm({ cookies: new Map(), uuid: 'uuid', oauthCode: 'oauth-code' }),
+            error => {
+                assert.match(error.message, /HTTP 403/);
+                assert.match(error.message, /risk denied/);
+                assert.doesNotMatch(error.message, /secret-code/);
+                return true;
+            },
+        );
+    } finally { globalThis.fetch = originalFetch; }
+});
+
+test('统一错误提示区分服务端 403 和 refresh_token -109', () => {
+    assert.match(sanitizeWxCredentialError('WeChat authorization callback failed (HTTP 403): risk denied'), /回调返回 403/);
+    assert.match(sanitizeWxCredentialError('WeChat refresh_token failed: code=-109 credential response rejected'), /-109/);
+    assert.equal(isDefinitiveWxCredentialError('WeChat authorization callback failed (HTTP 403): risk denied'), false);
+    assert.equal(isDefinitiveWxCredentialError('WeChat refresh_token failed: code=-109 credential response rejected'), true);
+});
+
 test('refreshLoginBuffer 先保存轮换 token，再换新 loginBuffer', async () => {
     const originalFetch = globalThis.fetch;
     const calls = [];
