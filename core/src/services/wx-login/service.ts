@@ -67,7 +67,7 @@ function storeCookies(cookies: Map<string, string>, headers: Headers): void {
     }
 }
 
-async function request(url: string, cookies: Map<string, string>, init: RequestInit = {}, timeout = 35_000): Promise<HttpResult> {
+async function request(url: string, cookies: Map<string, string>, init: RequestInit = {}, timeout = 35_000, maxBodyBytes = 1024 * 1024): Promise<HttpResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
@@ -82,7 +82,8 @@ async function request(url: string, cookies: Map<string, string>, init: RequestI
             storeCookies(cookies, response.headers);
             const location = response.headers.get('location');
             if (response.status < 300 || response.status >= 400 || !location) {
-                return { status: response.status, body: Buffer.from(await response.arrayBuffer()), headers: response.headers };
+                const body = Buffer.from(await response.arrayBuffer());
+                return { status: response.status, body: body.subarray(0, maxBodyBytes), headers: response.headers };
             }
             currentUrl = new URL(location, currentUrl).toString();
             if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
@@ -266,7 +267,11 @@ export class WxLoginService {
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
         const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: 'web' });
         const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies);
-        if (callback.status < 200 || callback.status >= 400) throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})`);
+        if (callback.status < 200 || callback.status >= 400) {
+            const detail = callback.body.toString('utf8').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+            const safeDetail = detail.replace(/(\b(?:access_token|refresh_token|token|code|openid)\b\s*[=:：]\s*)[^\s&,;]+/gi, '$1[已隐藏]');
+            throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})${safeDetail ? `: ${safeDetail}` : ''}`);
+        }
         const nickname = extractNickname(callback.body);
         const openid = requiredCookie(session.cookies, 'openid');
         const accessToken = requiredCookie(session.cookies, 'accesstoken');

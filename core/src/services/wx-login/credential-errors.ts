@@ -44,7 +44,8 @@ function credentialResponseError(stage: string, data: any): Error & { wxStage: s
   const rawCode = source.code;
   const code = (typeof rawCode === 'number' || (typeof rawCode === 'string' && /^-?\d+$/.test(rawCode)))
     && Number.isSafeInteger(Number(rawCode)) ? Number(rawCode) : null;
-  const reason = code === 40188 ? 'invalid scope' : 'credential response rejected';
+  const message = String(source.message || source.msg || source.errmsg || source.error || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const reason = code === 40188 ? 'invalid scope' : message || 'credential response rejected';
   const error = new Error(`WeChat ${stage} failed: code=${code ?? 'unknown'} ${reason}`) as Error & { wxStage: string; wxCode: number | null };
   error.wxStage = stage;
   error.wxCode = code;
@@ -57,6 +58,8 @@ function sanitizeWxCredentialError(raw: unknown): string {
   message = message.replace(/((?:access[_-]?token|refresh[_-]?token|login[_-]?buffer|token)\s*[=:]\s*)[^,\s;]+/gi, '$1[REDACTED]');
   message = message.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
   if (message.includes('ManualAuth rejected')) return '微信登录凭证已失效，请在面板重新扫码登录';
+  if (/refresh[ _-]?token failed: code=-109\b/i.test(message)) return '微信刷新凭证被服务端拒绝（-109）。如果多台服务器同时出现，请稍后再试；持续发生时需重新扫码或等待微信侧恢复。';
+  if (/authorization callback failed \(http 403\)/i.test(message)) return '微信授权回调返回 403，属于服务端拒绝；重复刷新二维码通常无效，请稍后重试并查看错误详情。';
   if (message.includes('40188') && message.toLowerCase().includes('invalid scope')) return '微信授权范围已失效，需要重新扫码授权';
   if (message.includes('socket read timeout') || message.includes('Unable to establish') || message.includes('invalid HTTP response')) {
     return '无法连接微信服务器（网络波动），请稍后重试';
