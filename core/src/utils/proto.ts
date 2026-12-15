@@ -125,6 +125,8 @@ async function loadProto(): Promise<void> {
         'RejectCardRequestReply',
         'ClearNewCardsRequest',
         'ClearNewCardsReply',
+        'ClaimBookProgressRewardRequest',
+        'ClaimBookProgressRewardReply',
     ]) {
         types[`CardBook${name}`] = root.lookupType(`gamepb.cardbookpb.${name}`);
     }

@@ -59,6 +59,8 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getShareRewardActivity',
     'getPropsShop',
     'getMallCatalog',
+    'getDecorState',
+    'getPetDecor',
     'getRareShop',
     'getMysteryShop',
     'getCloseFriendOverview',
@@ -510,6 +512,9 @@ export class WorkerApiDispatcher {
                 case 'markTravelCardsRead':
                     result = await require('../services/activity-center').markTravelCardsRead(undefined, args[0]);
                     break;
+                case 'claimBookProgressReward':
+                    result = await require('../services/activity-center').claimBookProgressReward(undefined, args[0]);
+                    break;
                 case 'getTravelMap':
                     result = await require('../services/activity-center').getTravelMap();
                     break;
@@ -620,6 +625,18 @@ export class WorkerApiDispatcher {
                     break;
                 case 'purchaseMysteryOffer':
                     result = await require('../services/commerce').purchaseMysteryOffer(args[0]);
+                    break;
+                case 'getDecorState':
+                    result = await require('../services/skin-shop').getDecorState();
+                    break;
+                case 'getPetDecor':
+                    result = await require('../services/skin-shop').getPetDecor();
+                    break;
+                case 'equipSkin':
+                    result = await require('../services/skin-shop').equipSkin(args[0], args[1]);
+                    break;
+                case 'buyShopGoods':
+                    result = await require('../services/skin-shop').buyShopGoods(args[0], args[1], args[2], args[3]);
                     break;
                 case 'getSchedulers':
                     result = d.getSchedulerRegistrySnapshot();
