@@ -172,7 +172,7 @@ test('confirm 保留 refresh token 与有效期，且仍能获取昵称', async 
 });
 
 
-test('OAuth 回调 HTTP 403 显示有限脱敏详情，不把授权码原样记录', async () => {
+test('OAuth 回调 HTTP 403 显示渠道与阶段，不回显服务端凭据内容', async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => ({
         status: 403,
@@ -184,7 +184,8 @@ test('OAuth 回调 HTTP 403 显示有限脱敏详情，不把授权码原样记�
             () => new WxLoginService().confirm({ cookies: new Map(), uuid: 'uuid', oauthCode: 'oauth-code' }),
             error => {
                 assert.match(error.message, /HTTP 403/);
-                assert.match(error.message, /risk denied/);
+                assert.match(error.message, /应用宝微信授权回调失败/);
+                assert.doesNotMatch(error.message, /risk denied/);
                 assert.doesNotMatch(error.message, /secret-code/);
                 return true;
             },

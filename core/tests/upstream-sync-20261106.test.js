@@ -8,12 +8,12 @@ const { buildLandUpgradeDetail } = require('../dist/services/farm/land-upgrade')
 const config = require('../dist/config/config');
 const { TSDK_BUILDS } = require('../dist/utils/tsdk-runtime');
 
-test('20261207 update keeps both protocol versions and audited WASM files aligned', () => {
-    assert.equal(config.DEFAULT_CLIENT_VERSION, '1.18.0.6_20261201');
-    assert.equal(config.DEFAULT_WX_CLIENT_VERSION, '1.18.0.6_20261201');
+test('20261216 update keeps both protocol versions and audited WASM files aligned', () => {
+    assert.equal(config.DEFAULT_CLIENT_VERSION, '1.18.1.20_20261210');
+    assert.equal(config.DEFAULT_WX_CLIENT_VERSION, '1.18.1.20_20261210');
     const hashes = {
-        qq: '424e69f4da52ac7203881a8a39dbad0fa94025bbfe427da27690bba11256c973',
-        wx: '90bc7cad94e5e59c576d2eef0efeb582824ab696002c96f7f42164ddb2df7e64',
+        qq: '661c420379be59ff9b73602e3451e262b53203505f8be04c3127d363dcc0e68c',
+        wx: '0032b0db35e643ba3bd1c14484f0161a0cc5c177a5b9e40ec9f49cae2d5e89c4',
     };
     for (const [platform, expected] of Object.entries(hashes)) {
         const build = TSDK_BUILDS[platform];

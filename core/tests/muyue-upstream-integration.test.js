@@ -48,14 +48,21 @@ test('new activity directory resolves to the upstream yishuhuanfu page', () => {
 test('retained WxLoginService adapts legacy credentials and preserves a rotated checkpoint on failure', async () => {
     const { WxLoginService } = require('../dist/services/wx-login/service');
     const service = new WxLoginService();
+    const { getChannel } = require('../dist/services/wx-login/channels/registry');
+    const channel = getChannel('appstore');
+    const originalRefresh = channel.refresh;
     const checkpoint = { refreshToken: 'rotated-refresh', accessToken: 'rotated-access' };
     let received;
-    service.refreshCredential = async credential => { received = credential; throw Object.assign(new Error('buffer unavailable'), { rotatedCredential: checkpoint }); };
-    await assert.rejects(service.refreshLoginBuffer({ openid: 'test', loginBuffer: 'old-buffer', refreshtoken: 'legacy-refresh', accesstoken: 'legacy-access' }), error => {
+    channel.refresh = async (credential, context) => {
+        received = credential;
+        await context.onRotated({ ...credential, ...checkpoint });
+        throw new Error('buffer unavailable');
+    };
+    try { await assert.rejects(service.refreshLoginBuffer({ openid: 'test', loginBuffer: 'old-buffer', refreshtoken: 'legacy-refresh', accesstoken: 'legacy-access' }), error => {
         assert.equal(received.refreshToken, 'legacy-refresh');
         assert.equal(received.accessToken, 'legacy-access');
         assert.equal(error.refreshtoken, checkpoint.refreshToken);
         assert.equal(error.accesstoken, checkpoint.accessToken);
         return true;
-    });
+    }); } finally { channel.refresh = originalRefresh; }
 });
