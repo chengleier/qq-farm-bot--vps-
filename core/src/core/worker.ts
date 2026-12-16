@@ -539,7 +539,6 @@ function startBusinessLoops(): void {
     startMysteryShopTimer();
     startRareShopTimer();
     startCloseFriendTimer();
-    startYishuTimer(workerScheduler, () => session.loginReady);
 }
 
 function runMysteryShopTick(): Promise<void> {

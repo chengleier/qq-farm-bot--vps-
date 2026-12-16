@@ -85,7 +85,8 @@ test('微信凭据模块保持安全边界并新增 peek / 回滚能力', () => 
 
     assert.match(read('core/src/services/json-db.ts'), /mode:\s*0o600/);
     assert.match(read('core/src/config/runtime-paths.ts'), /FARM_DATA_DIR/);
-    assert.match(read('core/src/services/wx-login/service.ts'), /REFRESH_TOKEN_URL/);
+    assert.match(read('core/src/services/wx-login/service.ts'), /channel\.refresh/);
+    assert.match(read('core/src/services/wx-login/channels/credentials.ts'), /YYB_REFRESH_TOKEN_URL/);
     assert.match(read('core/src/services/wx-login/constants.ts'), /TARGET_APP_ID/);
     assert.match(read('core/src/services/wx-login/types.ts'), /WxCredentialSnapshot/);
     assert.match(read('core/src/services/wx-login/reconnect-config.ts'), /DEFAULT_WX_KICKOUT_RELOGIN/);

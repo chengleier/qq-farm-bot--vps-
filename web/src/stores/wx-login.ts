@@ -177,7 +177,7 @@ export const useWxLoginStore = defineStore('wx-login', () => {
   }
 
   // 获取QQ农场Code
-  async function getFarmCode(): Promise<{ success: boolean, code?: string, wxid?: string, nickname?: string, autoReloginReady?: boolean }> {
+  async function getFarmCode(): Promise<{ success: boolean, code?: string, wxid?: string, nickname?: string, autoReloginReady?: boolean, wxCredentialTicket?: string }> {
     const checkedTaskId = taskId.value
     if (!checkedTaskId)
       return { success: false }

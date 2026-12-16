@@ -43,7 +43,7 @@ function createCredentialTicket(task: Task): string {
         code: task.code || '',
         credentials: {
             wxid: task.session.openid || '', loginBuffer: task.session.loginBuffer || '',
-            refreshtoken: task.session.refreshToken || task.session.refreshtoken || '', accesstoken: task.session.accessToken || task.session.accesstoken || '',
+            refreshtoken: task.session.refreshToken || '', accesstoken: task.session.accessToken || '',
         },
     });
     return id;
