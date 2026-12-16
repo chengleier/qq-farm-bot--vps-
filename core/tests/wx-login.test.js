@@ -200,6 +200,29 @@ test('loginBuffer 宿主声明可解析，未知渠道票据会被拒绝', async
 
 test('旧账号凭据字段仍可经渠道服务续期并返回旧格式', async () => {
     const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+        const tokenRequest = String(url).includes('refresh');
+        const body = tokenRequest
+            ? { code: 0, user_info: { access_token: 'access-next', refresh_token: 'refresh-next' } }
+            : { code: 0, ext_info: { list_s: { login_buffer: { value: [makeLoginBuffer(APPSTORE_HOST, 'buffer-next')] } } } };
+        return reply(JSON.stringify(body));
+    };
+    try {
+        const result = await new WxLoginService().refreshLoginBuffer({
+            cookies: new Map(), openid: 'openid-value', loginBuffer: 'buffer-old',
+            refreshtoken: 'refresh-old', accesstoken: 'access-old',
+        });
+        assert.equal(typeof result.loginBuffer, 'string');
+        assert.equal(typeof result.refreshtoken, 'string');
+        assert.equal(typeof result.accesstoken, 'string');
+    }
+    finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('旧账号凭据字段仍可经渠道服务续期并返回旧格式', async () => {
+    const originalFetch = globalThis.fetch;
     const calls = [];
     globalThis.fetch = async (url, init = {}) => {
         calls.push({ url: String(url), init });
