@@ -32,7 +32,7 @@ services:
       - FARM_RUNTIME_DIR=/app/runtime
       - FARM_SESSION_SOCKET=/app/runtime/session-host.sock
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3007/api/game-version"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3007/api/game-version"]
       interval: 30s
       timeout: 10s
       retries: 3

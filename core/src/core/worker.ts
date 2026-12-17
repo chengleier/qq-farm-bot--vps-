@@ -22,7 +22,7 @@ const { isRanchMarketEnabled, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../co
 const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
-const { startYishuTimer } = require('../services/yishuhuanfu-auto');
+const { startTravelTimer } = require('../services/travel-auto');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { ATTRIBUTION_LOGIN_SYNC, observeBalance: observeLedgerBalance } = require('../services/currency-ledger');
@@ -317,9 +317,10 @@ function describeGatewayStall(load: any): string {
     const oldest = Number(load && load.oldestPendingAgeMs) || 0;
     if (misses > 0) parts.push(`心跳漏 ${misses} 次`);
     if (oldest > 0) parts.push(`最老在途 ${(oldest / 1000).toFixed(1)}s`);
-    parts.push(`pending=${Number(load && load.pending) || 0}`);
-    parts.push(`queued=${Number(load && load.queued) || 0}`);
-    return parts.join(', ');
+    // 与 network 层日志同一套措辞：「在途 / 排队」两个词不要在同一个面板里换三种写法。
+    parts.push(`在途 ${Number(load && load.pending) || 0}`);
+    parts.push(`排队 ${Number(load && load.queued) || 0}`);
+    return parts.join(' · ');
 }
 
 /**
@@ -345,7 +346,7 @@ function nextBusinessTickDeferMs(kind: string): number {
     const backoffMs = nextBusinessBackoffMs(businessBackoffMs[kind]);
     businessBackoffMs[kind] = backoffMs;
     if (firstDefer) {
-        logWarn('系统', `网关无回包，${BUSINESS_TICK_LABEL[kind]}退避 ${Math.round(backoffMs / 1000)}s (${describeGatewayStall(load)})`, {
+        logWarn('系统', `网关无回包 · ${BUSINESS_TICK_LABEL[kind]}退避 ${Math.round(backoffMs / 1000)}s · ${describeGatewayStall(load)}`, {
             module: 'system',
             event: '网关退避',
             result: 'defer',
@@ -523,6 +524,8 @@ async function runStartupSequence(canContinue: () => boolean = () => session.log
         if (!session.loginReady || !canContinue()) return;
         // 登录串行部分跑完，才挂上主循环和后续周期性定时器，避免启动期任务叠跑。
         startBusinessLoops();
+        startSolarTermClaimTimer();
+        startTravelTimer(workerScheduler, () => session.loginReady);
     } catch (e: any) {
         log('系统', `登录启动序列执行失败: ${e.message}`, { module: 'system', event: '启动序列', result: 'error' });
     }
@@ -536,7 +539,6 @@ function startBusinessLoops(): void {
     startMysteryShopTimer();
     startRareShopTimer();
     startCloseFriendTimer();
-    startYishuTimer(workerScheduler, () => session.loginReady);
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -594,6 +596,97 @@ function startRareShopTimer(): void {
     workerScheduler.setIntervalTask('rare_shop_interval', RARE_SHOP_CHECK_INTERVAL_MS, () => {
         runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
     }, { runImmediately: true });
+}
+
+// 节令窗口通常 6~7 天，半小时查一次足够；开启后先等 20 秒，让登录序列把场景稳定下来。
+const SOLAR_TERM_CLAIM_INTERVAL_MS = 30 * 60 * 1000;
+const SOLAR_TERM_CLAIM_FIRST_RUN_DELAY_MS = 20 * 1000;
+
+function stopSolarTermClaimTimer(): void {
+    workerScheduler.clear('solar_term_claim_interval');
+    workerScheduler.clear('solar_term_claim_first_run');
+    workerScheduler.clear('solar_term_claim_after_save');
+}
+
+function isSolarTermClaimEnabled(automation: any): boolean {
+    return !!(automation && automation.star_solar_claim);
+}
+
+// 题库缺失导致跳过的节令只提示一次：节令窗口好几天，每半小时重复同一条没有意义。
+const solarQuizSkipNotified = new Set<string>();
+
+function runSolarTermClaimTick(): Promise<void> {
+    if (!session.loginReady) return Promise.resolve();
+    if (!isSolarTermClaimEnabled(getAutomation())) return Promise.resolve();
+    return require('../services/activity-center').claimClaimableSolarTerms()
+        .then((result: any) => {
+            const claimed: any[] = Array.isArray(result?.claimed) ? result.claimed : [];
+            const answered: any[] = Array.isArray(result?.answered) ? result.answered : [];
+            const failed: any[] = Array.isArray(result?.failed) ? result.failed : [];
+            // 没有可领、可答的节令是常态（窗口没开或今天已完成），不写日志，否则半小时一条噪声。
+            if (answered.length > 0) {
+                const names: string = answered.map((item: any) => item.name || `节令${item.id}`).join(' / ');
+                log('活动', `节令自动答题 ${answered.length} 题 · ${names}`, {
+                    module: 'activity',
+                    event: '节令自动领取',
+                    result: 'success',
+                    stage: 'answer',
+                    terms: answered.map((item: any) => item.id),
+                });
+            }
+            if (claimed.length > 0) {
+                const names: string = claimed.map((item: any) => item.name || `节令${item.id}`).join(' / ');
+                log('活动', `节令自动领取 ${claimed.length} 个 · ${names}`, {
+                    module: 'activity',
+                    event: '节令自动领取',
+                    result: 'success',
+                    stage: 'claim',
+                    terms: claimed.map((item: any) => item.id),
+                });
+            }
+            for (const item of Array.isArray(result?.quizSkipped) ? result.quizSkipped : []) {
+                const key = `${item?.id}:${item?.reason}`;
+                if (solarQuizSkipNotified.has(key)) continue;
+                solarQuizSkipNotified.add(key);
+                const name: string = item?.name || `节令${item?.id}`;
+                logWarn('活动', `节令答题跳过 · ${name} · ${item?.reason || '未知原因'}`, {
+                    module: 'activity',
+                    event: '节令自动领取',
+                    result: 'skip',
+                    stage: 'answer',
+                    termId: item?.id,
+                });
+            }
+            for (const item of failed) {
+                const name: string = item?.name || (item?.id ? `节令${item.id}` : '节令');
+                const stage: string = item?.stage === 'answer' ? '答题' : '领取';
+                logWarn('活动', `节令自动${stage}失败 · ${name} · ${item?.reason || '未知原因'}`, {
+                    module: 'activity',
+                    event: '节令自动领取',
+                    result: 'error',
+                    stage: item?.stage || 'claim',
+                    termId: item?.id,
+                });
+            }
+        })
+        .catch((e: any) => {
+            logWarn('活动', `节令自动领取失败: ${e.message}`, {
+                module: 'activity',
+                event: '节令自动领取',
+                result: 'error',
+            });
+        });
+}
+
+function startSolarTermClaimTimer(): void {
+    stopSolarTermClaimTimer();
+    if (!session.loginReady || !isSolarTermClaimEnabled(getAutomation())) return;
+    workerScheduler.setTimeoutTask('solar_term_claim_first_run', SOLAR_TERM_CLAIM_FIRST_RUN_DELAY_MS, () => {
+        runExclusiveAutomationTask('solar_term_claim', runSolarTermClaimTick).catch(() => null);
+    });
+    workerScheduler.setIntervalTask('solar_term_claim_interval', SOLAR_TERM_CLAIM_INTERVAL_MS, () => {
+        runExclusiveAutomationTask('solar_term_claim', runSolarTermClaimTick).catch(() => null);
+    });
 }
 
 // 好友互动自动化首跑延后 2.5 分钟：登录后先让农场主循环跑完一轮，
@@ -698,6 +791,14 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {  
             startMysteryShopTimer();
             startRareShopTimer();
             startCloseFriendTimer();
+            startSolarTermClaimTimer();
+            if (!!prevAuto?.star_solar_claim !== !!nextAuto?.star_solar_claim) {
+                // 刚打开就查一次：节令窗口只有几天，不该为了等一个半小时的间隔错过可领的。
+                workerScheduler.setTimeoutTask('solar_term_claim_after_save', 800, () => {
+                    if (!session.loginReady || !isSolarTermClaimEnabled(getAutomation())) return;
+                    runExclusiveAutomationTask('solar_term_claim', runSolarTermClaimTick).catch(() => null);
+                });
+            }
             if (require('../services/close-friend-auto').closeFriendAutoConfigChanged(prevAuto, nextAuto)) {
                 // 刚保存配置就给一次立即执行的机会，避免开了开关还要等满一个间隔。
                 workerScheduler.setTimeoutTask('close_friend_after_save', 800, () => {
@@ -713,7 +814,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {  
                     runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
                 });
             }
-            startYishuTimer(workerScheduler, () => session.loginReady);
+                startTravelTimer(workerScheduler, () => session.loginReady);
         }
     }
 
@@ -1159,18 +1260,27 @@ function syncStatus(force: boolean = false): void {
     const visitStrategy = require('../services/friend/visit-strategy');
     const friendQuiet = !!visitStrategy.inFriendQuietHours();
     const farmQuiet = !!visitStrategy.inFarmQuietHours();
+    const auto = getAutomation();
+    // 偷菜、帮助关掉以后好友班次仍然在跑（放虫放草、密友互动还挂在同一轮），
+    // 但首页不该继续给一个「马上要检查」的倒计时——那会让人以为关掉的开关没生效。
+    // 关闭态统一用 -1 下发，前端据此显示「已关闭」，也不再让计时器往前走。
+    const friendOff = auto.friend === false;
+    const helpOff = friendOff || auto.friend_help === false;
+    const stealOff = friendOff || auto.friend_steal === false;
     fullStats.nextChecks = {
         farmRemainSec,
-        helpRemainSec: friendRemainSec,
-        stealRemainSec: friendRemainSec,
+        helpRemainSec: helpOff ? -1 : friendRemainSec,
+        stealRemainSec: stealOff ? -1 : friendRemainSec,
         friendRemainSec,
         farmQuiet,
         friendQuiet,
-        helpQuiet: friendQuiet,
-        stealQuiet: friendQuiet,
+        helpQuiet: helpOff ? false : friendQuiet,
+        stealQuiet: stealOff ? false : friendQuiet,
+        helpDisabled: helpOff,
+        stealDisabled: stealOff,
     };
 
-    fullStats.automation = getAutomation();
+    fullStats.automation = auto;
     fullStats.preferredSeed = getPreferredSeed();
     fullStats.levelProgress = expProgress;
     fullStats.levelForecast = require('../services/level-forecast').getLevelForecast(

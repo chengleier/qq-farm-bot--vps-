@@ -267,6 +267,9 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         lightConstellation: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'lightConstellation'),
         claimSolarTerm: (accountRef: string, termId: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimSolarTerm', termId),
+        answerSolarTerm: (accountRef: string, termId: unknown, optionIndex: unknown, expectedQuestion: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'answerSolarTerm', termId, optionIndex, expectedQuestion)
+        ),
         getCurrentQingMeiActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentQingMeiActivity'),
         claimQingMeiDailySeed: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimQingMeiDailySeed'),
         startQingMeiBrew: (accountRef: string, ingredients: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'startQingMeiBrew', ingredients),
@@ -339,6 +342,65 @@ function createDataProvider(options: DataProviderOptions) {
         operateShareRewardActivity: (accountRef: string, activityId: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateShareRewardActivity', activityId, action, input),
         getAutumnActivity: (accountRef: string, key: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getAutumnActivity', key),
         operateAutumnActivity: (accountRef: string, key: string, action: string, input: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'operateAutumnActivity', key, action, input),
+        // 川蜀纪行 · 宠物旅行
+        getTravelActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelActivity'),
+        /** 分区刷新：只发当前 tab 需要的只读请求 */
+        getTravelTrip: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelTrip'),
+        getTravelMemory: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMemory'),
+        getTravelInvites: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelInvites'),
+        getTravelMap: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMap'),
+        getTravelDiaries: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelDiaries'),
+        getTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelPass'),
+        getTravelCardHolders: (accountRef: string, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardHolders', cardId)
+        ),
+        /** 明信片社交（CardBookService）：收件箱与赠卡/求卡/收赠卡/同意/谢绝/标已读 */
+        getTravelCardInbox: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardInbox'),
+        giftTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'giftTravelCard', uid, cardId)
+        ),
+        requestTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'requestTravelCard', uid, cardId)
+        ),
+        claimTravelCardGift: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelCardGift', message)
+        ),
+        agreeTravelCardRequest: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'agreeTravelCardRequest', message)
+        ),
+        declineTravelCardRequest: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'declineTravelCardRequest', message)
+        ),
+        markTravelCardsRead: (accountRef: string, ids: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'markTravelCardsRead', ids)
+        ),
+        /** 四川图鉴进度奖励：target 是档位门槛（5/10/20/30/40） */
+        claimBookProgressReward: (accountRef: string, target: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimBookProgressReward', target)
+        ),
+        claimTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelPass'),
+        placeTravelItem: (accountRef: string, input: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'placeTravelItem', input)
+        ),
+        sendTravelInvite: (accountRef: string, uid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'sendTravelInvite', uid)
+        ),
+        acceptTravelInvite: (accountRef: string, uid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'acceptTravelInvite', uid)
+        ),
+        claimTravelInitialItem: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelInitialItem'),
+        claimTravelLetter: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelLetter'),
+        claimTravelSettle: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelSettle'),
+        buyTravelFood: (accountRef: string, goodsId: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'buyTravelFood', goodsId, count)
+        ),
+        unlockTravelCard: (accountRef: string, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'unlockTravelCard', cardId)
+        ),
+        withdrawTravelDog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'withdrawTravelDog'),
+        deployTravelDog: (accountRef: string, dogId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'deployTravelDog', dogId)
+        ),
         getPropsShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getPropsShop'),
         purchaseProps: (accountRef: string, goodsId: unknown, count: unknown, expectedOffer: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseProps', goodsId, count, expectedOffer)
@@ -350,6 +412,17 @@ function createDataProvider(options: DataProviderOptions) {
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseMallProduct', goodsId, count, slotType, expectedPrice)
         ),
         getRareShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getRareShop'),
+        /** 场景装扮：已拥有 + 已装备 + 道具店在售装扮 + 活动限时获取 */
+        getDecorState: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getDecorState'),
+        /** 宠物装扮：宠物店在售时装 + 活动限时时装（不含犬只与食物） */
+        getPetDecor: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getPetDecor'),
+        equipSkin: (accountRef: string, skinId: unknown, slotType: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'equipSkin', skinId, slotType)
+        ),
+        /** 通用商店购买（装扮商店用）：写前由 worker 复核价格与限购 */
+        buyShopGoods: (accountRef: string, shopId: unknown, goodsId: unknown, expectedPrice: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'buyShopGoods', shopId, goodsId, expectedPrice, count)
+        ),
         refreshRareShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshRareShop'),
         purchaseRareShop: (accountRef: string, index: unknown, count: unknown, expected?: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseRareShop', index, count, expected)

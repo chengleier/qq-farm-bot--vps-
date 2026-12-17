@@ -1,5 +1,74 @@
 export {};
 
+/**
+ * 面板只读接口：只拉取游戏状态、不写服务端数据，可以与后台自动化任务并发执行。
+ * 它们不能排进 runExclusiveAutomationTask 的全局互斥队列——好友巡查 / 旅行自动化等
+ * 长任务会把队列占满，面板每个只读请求都要等「在途任务 + 排队任务 + 任务间隔」，
+ * 个人页、宠物页打开就要等几十秒。真正需要互斥的写操作在各自服务内已自行加锁。
+ */
+const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
+    'getSchedulers',
+    'getAnalytics',
+    'getLands',
+    'getIllustratedSnapshot',
+    'getCollectionsSnapshot',
+    'getSolarCalendar',
+    'getFriends',
+    'getFriendsCache',
+    'getInteractRecords',
+    'getFriendLands',
+    'getFriendInteractionItems',
+    'getSelfInteractionItems',
+    'getSeeds',
+    'getBag',
+    'getBagSeeds',
+    'getDiamondBalance',
+    'getDogSkillGiftStatus',
+    'getPetInfo',
+    'getPetProtectLogs',
+    'getDailyGiftOverview',
+    'getRanchState',
+    'getRanchActivityDirectorySnapshot',
+    'getActivityDirectorySnapshot',
+    'getActivityCenterSnapshot',
+    'getCurrentSeasonEvent',
+    'getCurrentStellarActivity',
+    'getCurrentStarSandShop',
+    'getCurrentSolarTerms',
+    'getCurrentQixiActivity',
+    'getCurrentCharityRedFlowerActivity',
+    'getCurrentWeatherActivity',
+    'getCurrentQingMeiActivity',
+    'getCurrentYishuHuanfuActivity',
+    'getPetDiary',
+    'getPetDiaryRecords',
+    'getPetDiaryFriend',
+    'getTravelActivity',
+    'getTravelTrip',
+    'getTravelMemory',
+    'getTravelInvites',
+    'getTravelMap',
+    'getTravelDiaries',
+    'getTravelPass',
+    'getTravelCardHolders',
+    'getTravelCardInbox',
+    'getWeatherFriends',
+    'getAutumnActivity',
+    'getMugeActivity',
+    'getMilkTeaActivity',
+    'getShareRewardActivity',
+    'getPropsShop',
+    'getMallCatalog',
+    'getDecorState',
+    'getPetDecor',
+    'getRareShop',
+    'getMysteryShop',
+    'getCloseFriendOverview',
+    'queryYishuHuanfuCatalog',
+    'queryYishuHuanfuRecords',
+    'queryYishuHuanfuShop',
+]);
+
 export interface WorkerApiDispatcherDependencies {
     isReady: () => boolean;
     applyRuntimeConfig: (snapshot: any, syncNow?: boolean) => number;
@@ -26,7 +95,7 @@ export class WorkerApiDispatcher {
                 result = { appliedRevision };
             } else {
                 if (!d.isReady()) throw new Error('账号未连接');
-                await d.runExclusiveAutomationTask(`api:${method}`, async () => {
+                const dispatchPanelMethod = async () => {
                     if (!d.isReady()) throw new Error('账号未连接');
                     const getLandsDetail = d.services.getLandsDetail;
                     const getFriendsList = d.services.getFriendsList;
@@ -333,6 +402,9 @@ export class WorkerApiDispatcher {
                 case 'claimSolarTerm':
                     result = await require('../services/activity-center').claimSolarTerm(String(args[0] || ''));
                     break;
+                case 'answerSolarTerm':
+                    result = await require('../services/activity-center').answerSolarTerm(args[0], args[1], args[2]);
+                    break;
                 case 'getCurrentQingMeiActivity':
                     result = await require('../services/activity-center').getCurrentQingMeiActivity();
                     break;
@@ -405,6 +477,89 @@ export class WorkerApiDispatcher {
                 case 'operateAutumnActivity':
                     result = await require('../services/autumn-activities').operateAutumnActivity(args[0], args[1], args[2]);
                     break;
+                // 川蜀纪行 · 宠物旅行：服务层签名首参为 accountId 占位，worker 侧传 undefined。
+                case 'getTravelActivity':
+                    result = await require('../services/activity-center').getTravelActivity();
+                    break;
+                case 'getTravelTrip':
+                    result = await require('../services/activity-center').getTravelTrip();
+                    break;
+                case 'getTravelMemory':
+                    result = await require('../services/activity-center').getTravelMemory();
+                    break;
+                case 'getTravelInvites':
+                    result = await require('../services/activity-center').getTravelInvites();
+                    break;
+                case 'getTravelCardInbox':
+                    result = await require('../services/activity-center').getTravelCardInbox();
+                    break;
+                // 明信片社交：赠卡 / 求卡 / 收取赠卡 / 同意 / 谢绝 / 标已读（CardBookService）
+                case 'giftTravelCard':
+                    result = await require('../services/activity-center').giftTravelCard(undefined, args[0], args[1]);
+                    break;
+                case 'requestTravelCard':
+                    result = await require('../services/activity-center').requestTravelCard(undefined, args[0], args[1]);
+                    break;
+                case 'claimTravelCardGift':
+                    result = await require('../services/activity-center').claimTravelCardGift(undefined, args[0]);
+                    break;
+                case 'agreeTravelCardRequest':
+                    result = await require('../services/activity-center').agreeTravelCardRequest(undefined, args[0]);
+                    break;
+                case 'declineTravelCardRequest':
+                    result = await require('../services/activity-center').declineTravelCardRequest(undefined, args[0]);
+                    break;
+                case 'markTravelCardsRead':
+                    result = await require('../services/activity-center').markTravelCardsRead(undefined, args[0]);
+                    break;
+                case 'claimBookProgressReward':
+                    result = await require('../services/activity-center').claimBookProgressReward(undefined, args[0]);
+                    break;
+                case 'getTravelMap':
+                    result = await require('../services/activity-center').getTravelMap();
+                    break;
+                case 'getTravelDiaries':
+                    result = await require('../services/activity-center').getTravelDiaries();
+                    break;
+                case 'getTravelPass':
+                    result = await require('../services/activity-center').getTravelPass();
+                    break;
+                case 'getTravelCardHolders':
+                    result = await require('../services/activity-center').getTravelCardHolders(args[0]);
+                    break;
+                case 'claimTravelPass':
+                    result = await require('../services/activity-center').claimTravelPass();
+                    break;
+                case 'placeTravelItem':
+                    result = await require('../services/activity-center').placeTravelItem(undefined, args[0]);
+                    break;
+                case 'sendTravelInvite':
+                    result = await require('../services/activity-center').sendTravelInvite(undefined, args[0]);
+                    break;
+                case 'acceptTravelInvite':
+                    result = await require('../services/activity-center').acceptTravelInvite(undefined, args[0]);
+                    break;
+                case 'claimTravelInitialItem':
+                    result = await require('../services/activity-center').claimTravelInitialItem();
+                    break;
+                case 'claimTravelLetter':
+                    result = await require('../services/activity-center').claimTravelLetter();
+                    break;
+                case 'claimTravelSettle':
+                    result = await require('../services/activity-center').claimTravelSettle();
+                    break;
+                case 'buyTravelFood':
+                    result = await require('../services/activity-center').buyTravelFood(undefined, args[0], args[1]);
+                    break;
+                case 'unlockTravelCard':
+                    result = await require('../services/activity-center').unlockTravelCard(undefined, args[0]);
+                    break;
+                case 'withdrawTravelDog':
+                    result = await require('../services/activity-center').withdrawTravelDog();
+                    break;
+                case 'deployTravelDog':
+                    result = await require('../services/activity-center').deployTravelDog(undefined, args[0]);
+                    break;
                 case 'getCurrentYishuHuanfuActivity':
                     result = await require('../services/activity-center').getCurrentYishuHuanfuActivity();
                     break;
@@ -471,13 +626,31 @@ export class WorkerApiDispatcher {
                 case 'purchaseMysteryOffer':
                     result = await require('../services/commerce').purchaseMysteryOffer(args[0]);
                     break;
+                case 'getDecorState':
+                    result = await require('../services/skin-shop').getDecorState();
+                    break;
+                case 'getPetDecor':
+                    result = await require('../services/skin-shop').getPetDecor();
+                    break;
+                case 'equipSkin':
+                    result = await require('../services/skin-shop').equipSkin(args[0], args[1]);
+                    break;
+                case 'buyShopGoods':
+                    result = await require('../services/skin-shop').buyShopGoods(args[0], args[1], args[2], args[3]);
+                    break;
                 case 'getSchedulers':
                     result = d.getSchedulerRegistrySnapshot();
                     break;
                 default:
                     error = 'Unknown method';
                 }
-                });
+                };
+                if (READ_ONLY_PANEL_METHODS.has(method)) {
+                    // 只读接口不进自动化互斥队列，立即执行；网络层前台班次自带保留槽位。
+                    await dispatchPanelMethod();
+                } else {
+                    await d.runExclusiveAutomationTask(`api:${method}`, dispatchPanelMethod);
+                }
             }
         } catch (e: any) {
             error = {

@@ -1,0 +1,867 @@
+/**
+ * 宠物旅行自动化：自动领初始道具 + 自动领奖 + 自动出游。
+ *
+ * 设计约束（与项目里其它自动任务一致）：
+ *   - 一轮串行、步间隔 800ms，整轮挂进 automation-lock 的同一把全局锁。
+ *   - 初始道具（见面礼）没有「待领」状态字段，ClaimInitialItem 空请求且服务端幂等，
+ *     进程内成功领一次后置位，后续轮次不再重复请求。
+ *   - 只在服务端明确给出的状态上发写请求：status=1 才领结算、有 state=1 的信才领信、
+ *     战令有可领档才领、没有任何狗在旅行（status=2 / dog.state=2）才出发。
+ *   - 每次写完重读一次旅行状态，绝不用旧快照继续判断下一笔。
+ *   - 单轮写入有上限、失败只记日志不重试同一笔；跳过原因按天去重，避免 10 分钟一轮刷满日志。
+ *
+ * 狗的「旅行加点」= TravelPetDog.speed（界面显示的「旅行加快 +X%」= speed/100），
+ * 按降序依次选：遇到空闲狗直接出游，遇到守护中的狗先收回再让它出游，
+ * 休息 / 旅行 / 疲劳的狗跳过继续看下一只。出发成功后守护位空着时，
+ * 从剩下的空闲狗里按加点降序挑一只点看护。
+ * 休息中的狗（state=3 或 restRemainingSec>0，界面有倒计时）一律不能出游。
+ */
+export {};
+
+const { TRAVEL_ACTIVITY_BEGIN_SEC, TRAVEL_ACTIVITY_END_SEC, isTravelActivityActive } = require('../config/travel-activity-window');
+
+const TRAVEL_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+/** 与节令 19 / 神秘商人 37 / 稀有商店 7 分钟的相位错开。 */
+const TRAVEL_CHECK_PHASE_MS = 3 * 60 * 1000;
+/** 首跑避开登录后 150s 的节令/密友首跑。 */
+const TRAVEL_INITIAL_DELAY_MS = 170_000;
+const STEP_SPACER_MS = 800;
+const MAX_LETTER_CLAIMS_PER_TICK = 5;
+/** 收件箱一轮最多收几件赠卡：收一件重读一次，收满就留到下一轮。 */
+const MAX_CARD_CLAIMS_PER_TICK = 5;
+/** 一轮最多主动邀请几个好友同游：避免一次把整个白名单打一遍撞网关限流。 */
+const MAX_INVITES_PER_TICK = 3;
+/**
+ * 读同游名单前先静默 1.5s。
+ * 自动化一轮里 GetTravelInfo / 领奖 / refresh 连发，名单紧跟其后必撞 1000032；
+ * 让网关窗口先过去再串行读两个列表。
+ */
+const INVITE_READ_QUIET_MS = 1500;
+/** 一轮最多领几个图鉴进度档位（档位一共 5 个，留有余量但不失控）。 */
+const MAX_BOOK_PROGRESS_CLAIMS_PER_TICK = 5;
+/** 一轮最多激活几件文创藏品（只做 0→1 激活，不做升星）。 */
+const MAX_COLLECTION_ACTIVATIONS_PER_TICK = 6;
+/**
+ * 图鉴进度 / 藏品激活是「有就领一次、之后靠 claimed/star 去重」的低频动作，
+ * 但读取快照本身要发 GetCardBook / GetCollections。避免每 10 分钟都打这两个接口，
+ * 用进程内节流：距上次检查不足这个间隔就整块跳过（worker 传进程级对象）。
+ */
+const COLLECT_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+
+/** 食物商店货币 → 允许自动购买的开关。1001 金币 / 1002 点券 / 1004 钻石（ItemInfo 实测）。 */
+const CURRENCY_SWITCH: Record<string, string> = {
+    '1001': 'travel_auto_buy_allow_gold',
+    '1002': 'travel_auto_buy_allow_coupon',
+    '1004': 'travel_auto_buy_allow_diamond',
+};
+const CURRENCY_NAME_SWITCH: Record<string, string> = {
+    '金币': 'travel_auto_buy_allow_gold',
+    '点券': 'travel_auto_buy_allow_coupon',
+    '钻石': 'travel_auto_buy_allow_diamond',
+};
+
+const TRAVEL_AUTOMATION_KEYS = [
+    'travel_auto_claim_initial',
+    'travel_auto_claim_letter',
+    'travel_auto_claim_settle',
+    'travel_auto_claim_pass',
+    'travel_auto_claim_card',
+    'travel_auto_claim_book_progress',
+    'travel_auto_activate_collection',
+] as const;
+
+/**
+ * 同游白名单：只认合法 uid，去重。
+ *
+ * **空列表一律当「谁都不处理」**，绝不能解释成「全部好友」——
+ * 这两条一旦把空列表当全部，自动邀请就会给所有好友群发，属于不可挽回的操作。
+ */
+export function travelWhiteList(value: any): string[] {
+    if (!Array.isArray(value)) return [];
+    const out: string[] = [];
+    for (const item of value) {
+        const uid = String(item ?? '').trim();
+        if (!/^[1-9]\d{4,19}$/.test(uid) || out.includes(uid)) continue;
+        out.push(uid);
+    }
+    return out;
+}
+
+/** 川蜀纪行窗口：未开始或已结束都不排程任何旅行写动作；开启总开关即运行整条流程。 */
+function isTravelAutomationEnabled(automation: any = {}, nowSec = Date.now() / 1000): boolean {
+    if (!isTravelActivityActive(nowSec)) return false;
+    return automation?.travel_auto_enabled === true;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function number(value: any): number {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * 是否已有旅行中：狗状态 state=2 是权威判据，行程剩余时间做兜底。
+ * 不能用 trip.status 判——它是行程序号（第 1 次=1、第 2 次=2，领完结算=0），
+ * 归家待结算时仍保留上一次的序号。settlePending 由服务层按结算单算好下发。
+ */
+function isTraveling(state: any): boolean {
+    return (state?.dogs || []).some((dog: any) => dog?.busy === true || number(dog?.state) === 2)
+        || number(state?.trip?.remainingSec) > 0;
+}
+
+/** 按旅行加点降序（同分按 id 降序，与配置表里越靠后的狗越高级一致）。 */
+export function rankTravelDogs(dogs: any[]): any[] {
+    return (Array.isArray(dogs) ? dogs : [])
+        .filter(dog => dog && dog.unlocked === true)
+        .slice()
+        .sort((a: any, b: any) =>
+            number(b.speedBonus) - number(a.speedBonus)
+            || number(b.speed) - number(a.speed)
+            || number(b.id) - number(a.id));
+}
+
+/**
+ * 能出游的狗：已解锁、状态空闲、不在休息倒计时、不疲劳、不在守护。
+ * 休息判定同时看 state 与 restRemainingSec：服务端休息结束时间戳是权威值，
+ * state 有可能先归 0 而倒计时还没走完（或反过来），两处任一命中都不出游。
+ */
+export function canTravel(dog: any): boolean {
+    if (!dog || dog.unlocked !== true) return false;
+    if (dog.busy === true || number(dog.state) === 2) return false;
+    if (dog.resting === true || number(dog.state) === 3 || number(dog.restRemainingSec) > 0) return false;
+    if (dog.fatigued === true || number(dog.state) === 4) return false;
+    if (dog.guarding === true) return false;
+    return number(dog.state) === 0;
+}
+
+/**
+ * 能挑起看护位的狗：除出游狗之外、已解锁且不在守护/旅行/疲劳中。
+ *
+ * 休息中的狗**也算**：实网验证，休息剩余 182 分钟的狗发 DeployDog 服务端直接受理。
+ * 「不能出游」不等于「不能看家」，早先把它排除会让「一只出游 + 一只休息」的号白丢守护位。
+ */
+export function canGuard(dog: any, tripDogId: string): boolean {
+    if (!dog || dog.unlocked !== true || String(dog.id) === String(tripDogId)) return false;
+    if (dog.guarding === true) return false;
+    if (dog.busy === true || number(dog.state) === 2) return false;
+    if (dog.fatigued === true || number(dog.state) === 4) return false;
+    return true;
+}
+
+/**
+ * 按旅行加点降序选出游狗：空闲的直接用；守护中但其余状态正常的先收回再出游；
+ * 休息 / 旅行 / 疲劳的跳过继续往下找。
+ *
+ * 只看 ranked[0] 是否守护是不够的：高加点狗旅行回来在休息、次高加点狗在看护时，
+ * 整轮会判「没有可出游的宠物犬」而一直不出发。
+ */
+export function pickTripDog(dogs: any[], allowGuardSwap = false): { dog: any; needWithdraw: boolean } | null {
+    for (const dog of rankTravelDogs(dogs)) {
+        if (canTravel(dog)) return { dog, needWithdraw: false };
+        if (allowGuardSwap && dog.guarding === true && canTravel({ ...dog, guarding: false }))
+            return { dog, needWithdraw: true };
+    }
+    return null;
+}
+
+/** 当前守护位上的狗 id：优先读服务层下发的 guardDogId，再用狗卡片上的 guarding 兜底。 */
+export function guardDogIdOf(state: any): string {
+    const id = String(state?.guardDogId ?? '');
+    if (id && id !== '0') return id;
+    const row = rankTravelDogs(state?.dogs).find((dog: any) => dog.guarding === true);
+    return row ? String(row.id) : '';
+}
+
+/** 已解锁的高等级食物优先；库存为 0 时只在允许该货币购买时作为候选。 */
+export function pickTravelFood(state: any, automation: any): any | null {
+    const foods = (state?.foods || [])
+        .filter((food: any) => food && food.unlocked === true)
+        .slice()
+        .sort((a: any, b: any) =>
+            number(b.level) - number(a.level)
+            || number(b.unlockLevel) - number(a.unlockLevel)
+            || number(b.rarity) - number(a.rarity)
+            || number(b.id) - number(a.id));
+    for (const food of foods) {
+        if (number(food.owned) > 0) return food;
+        if (automation?.travel_auto_buy_food !== true) continue;
+        if (!food.shop?.goodsId) continue;
+        const switchKey = CURRENCY_SWITCH[String(food.shop?.currency_id || '')]
+            || CURRENCY_NAME_SWITCH[String(food.currency || '')];
+        if (switchKey && automation[switchKey] === true) return food;
+    }
+    return null;
+}
+
+/** 玩具只从有库存的里挑，优先稀有度高的；全没库存就返回 null（不带玩具出发）。 */
+export function pickTravelToy(state: any): any | null {
+    return (state?.toys || [])
+        .filter((toy: any) => toy && number(toy.count) > 0)
+        .slice()
+        .sort((a: any, b: any) => number(b.rarity) - number(a.rarity) || number(b.id) - number(a.id))[0] || null;
+}
+
+/** 一轮自动化；依赖全部注入，便于单测且不直接绑定 worker。 */
+async function runTravelAutomation(automation: any, deps: any): Promise<any> {
+    const {
+        getTravelActivity,
+        getTravelPass,
+        claimTravelInitialItem,
+        claimTravelLetter,
+        claimTravelSettle,
+        claimTravelPass,
+        buyTravelFood,
+        placeTravelItem,
+        withdrawTravelDog,
+        deployTravelDog,
+        getTravelCardInbox,
+        claimTravelCardGift,
+        getBookProgress,
+        claimBookProgressReward,
+        getCollectionActivationCandidates,
+        activateCollection,
+        // 图鉴/藏品低频检查的进程级时间戳对象（worker 传），失败/无变化时也按间隔推进。
+        collectCheckState,
+        getTravelInvites,
+        sendTravelInvite,
+        acceptTravelInvite,
+        getServerTimeSec,
+        log,
+        // 初始道具幂等且无「待领」状态字段，用一个跨轮持有的标记只在进程内成功领一次，
+        // 避免每 10 分钟多发一个空请求；失败不置位，下一轮重试。worker 传进程级对象。
+        initialClaimState,
+        sleep: pause = sleep,
+    } = deps;
+
+    const todayKey = () => new Date((number(getServerTimeSec?.()) + 8 * 3600) * 1000).toISOString().slice(0, 10);
+    const skipLogged = new Map<string, string>();
+    const tlog = (message: string, result: string, meta: any = {}) => {
+        log('活动', message, { module: 'activity', event: '宠物旅行自动', result, ...meta });
+    };
+    const skip = (key: string, message: string, meta: any = {}) => {
+        const day = todayKey();
+        if (skipLogged.get(key) === day) return;
+        skipLogged.set(key, day);
+        tlog(message, 'skip', { action: key, ...meta });
+    };
+    const summary: any = {
+        initial: 0, letters: 0, settle: 0, pass: 0, cards: 0, accepted: 0, invited: 0,
+        bought: 0, trip: 0, guard: 0, bookProgress: 0, collections: 0, errors: 0,
+    };
+    const run = async (title: string, action: string, fn: () => Promise<any>) => {
+        try {
+            return await fn();
+        } catch (error: any) {
+            summary.errors++;
+            tlog(`${title}失败: ${error?.message || error}`, 'error', { action });
+            return null;
+        }
+    };
+
+    if (!isTravelAutomationEnabled(automation)) {
+        skip('disabled', '宠物旅行自动化开关未开启，跳过本轮');
+        return { ...summary, skipped: true, reason: 'disabled' };
+    }
+
+    let state: any;
+    try {
+        state = await getTravelActivity();
+    } catch (error: any) {
+        tlog(`旅行状态读取失败: ${error?.message || error}`, 'error', { action: 'read-state' });
+        return { skipped: true, reason: 'read-failed', ...summary, errors: 1 };
+    }
+    const refresh = async () => {
+        state = await getTravelActivity();
+        return state;
+    };
+
+    /**
+     * 邀请窗口期内，把「读同游名单」提到本轮最前面。
+     *
+     * 原来这个读名单排在领信 / 结算 / 战令 / 赠卡 / 多次 refresh 之后，
+     * 网关对同一账号的紧邻请求限流（1000032），名单几乎必读降级，
+     * 于是 degraded=true → 本轮不邀请。现在只要在窗口内，刚读到状态就先静默
+     * 1.5s 再串行读两个列表，后面步骤复用这份快照，不再重复打名单接口。
+     * 还没出发（没有窗口）的号不预读，避免每轮白 send 两个 RPC。
+     */
+    const inviteAllowedUids = automation.travel_auto_invite === true && getTravelInvites && sendTravelInvite
+        ? travelWhiteList(automation.travel_auto_invite_uids)
+        : [];
+    const readInvitesWithQuiet = async (label: string) => {
+        await pause(INVITE_READ_QUIET_MS);
+        return await run(label, 'read-invites', () => getTravelInvites());
+    };
+    let earlyInvites: any = null;
+    let earlyInvitesRead = false;
+    if (inviteAllowedUids.length && isTraveling(state) && state?.invites?.inviteOpen === true) {
+        earlyInvitesRead = true;
+        earlyInvites = await readInvitesWithQuiet('读取同游名单（窗口期内提前）');
+    }
+
+    // 0) 领出行初始道具（见面礼）：ClaimInitialItem 空请求、服务端幂等。
+    //    服务端若在 TravelData.field 10 下发了 pending 标记就以它为准（true=待领）；
+    //    没有这一层（老回包 / 已领过整段不下发）时回退到「本进程成功领一次」的标记。
+    if (automation.travel_auto_claim_initial === true && claimTravelInitialItem) {
+        const starterPending = state?.trip?.starterPending === true || state?.starterPending === true;
+        const starterKnown = state?.trip?.starterKnown === true || state?.starterKnown === true;
+        if (starterKnown && !starterPending) {
+            skip('initial-claimed', '服务端已标记初始行囊领取完毕，跳过');
+        } else if (!starterKnown && initialClaimState?.done === true) {
+            skip('initial-done', '出行初始道具本进程已领取，跳过');
+        } else {
+            const result = await run('领取初始道具', 'claim-initial', () => claimTravelInitialItem());
+            if (result) {
+                // 1049017「已领取」也是终态：服务层转成 alreadyClaimed 返回，
+                // 同样置位进程标记，下一轮不再发这个幂等空请求（日志里曾每轮重复上百次）。
+                if (initialClaimState) initialClaimState.done = true;
+                if (result.alreadyClaimed === true) {
+                    skip('initial-already-claimed', '出行初始道具服务端已领取，跳过');
+                } else {
+                    summary.initial++;
+                    tlog('已领取出行初始道具（见面礼）', 'success', { action: 'claim-initial' });
+                    await pause(STEP_SPACER_MS);
+                    try { await refresh(); }
+                    catch (error: any) {
+                        summary.errors++;
+                        tlog(`领取初始道具后刷新状态失败: ${error?.message || error}`, 'error', { action: 'refresh' });
+                    }
+                }
+            }
+        }
+    }
+
+    // 1) 领宠物寄回的信：ClaimLetter 请求固定 {letter_state:1}，一封一领，领完重读。
+    if (automation.travel_auto_claim_letter === true) {
+        for (let i = 0; i < MAX_LETTER_CLAIMS_PER_TICK; i++) {
+            const pending = (state?.letters || []).filter((letter: any) => number(letter?.state) === 1);
+            if (!pending.length) {
+                if (i === 0) skip('no-letter', '当前没有待领取的宠物来信');
+                break;
+            }
+            const result = await run('领取信件奖励', 'claim-letter', () => claimTravelLetter());
+            if (!result) break;
+            const rewards = (result.rewards || []).map((item: any) => `${item.id}×${item.count}`).join('、');
+            summary.letters++;
+            tlog(`已领取宠物来信${rewards ? `，获得 ${rewards}` : ''}`, 'success', { action: 'claim-letter' });
+            await pause(STEP_SPACER_MS);
+            try { await refresh(); }
+            catch (error: any) {
+                summary.errors++;
+                tlog(`领信后刷新状态失败: ${error?.message || error}，本轮剩余领取留到下一轮`, 'error', { action: 'refresh' });
+                return { skipped: true, reason: 'refresh-failed', ...summary };
+            }
+        }
+    }
+
+    // 本轮已经处理过结算（领成功 / 服务端说已领过），后面不再用同一份状态把出发卡死。
+    let settleClearedThisTick = false;
+
+    // 2) 领游历结算（游历日记那次旅行的奖励）：服务端按结算单算出 settlePending。
+    //    本次旅行还在路上时 settle 是空的，绝不会误发 ClaimSettle。
+    if (automation.travel_auto_claim_settle === true) {
+        if (state?.settlePending === true || state?.trip?.settlePending === true) {
+            const result = await run('领取游历结算', 'claim-settle', () => claimTravelSettle());
+            if (result) {
+                if (result.alreadyClaimed === true) {
+                    tlog('游历结算服务端已领取，刷新状态后继续出发', 'skip', { action: 'settle-already-claimed' });
+                } else {
+                    summary.settle++;
+                    tlog('已领取游历结算（基础 / 随机 / 事件 / 剩余道具奖励）', 'success', { action: 'claim-settle' });
+                }
+                settleClearedThisTick = true;
+                await pause(STEP_SPACER_MS);
+                try { await refresh(); }
+                catch (error: any) {
+                    summary.errors++;
+                    tlog(`结算后刷新状态失败: ${error?.message || error}，本轮不再出发`, 'error', { action: 'refresh' });
+                    return { skipped: true, reason: 'refresh-failed', ...summary };
+                }
+            }
+        } else {
+            skip('no-settle', '当前没有待领取的游历结算');
+        }
+    }
+
+    // 3) 领川蜀纪行战令：一次 Operate 76 领掉所有可领档位。
+    if (automation.travel_auto_claim_pass === true) {
+        const pass = await run('读取川蜀纪行战令', 'read-pass', () => getTravelPass());
+        if (pass?.claimable?.length) {
+            const result = await run('领取川蜀纪行战令', 'claim-pass', () => claimTravelPass());
+            if (result) {
+                summary.pass++;
+                const count = (result.claimed || []).length || (result.rewards || []).length;
+                tlog(`已领取川蜀纪行奖励（${count} 份）`, 'success', { action: 'claim-pass' });
+                await pause(STEP_SPACER_MS);
+            }
+        } else if (pass) {
+            skip('no-pass', '川蜀纪行当前没有可领取的战令档位');
+        }
+    }
+
+    // 4) 收好友赠来的明信片：收件箱 kind=1 是赠卡（kind=2 是求卡，要手工决定送不送）。
+    //    一件一收、收完重读，重复卡由服务端折成碎片（道具 1010）一并进背包。
+    if (automation.travel_auto_claim_card === true && getTravelCardInbox && claimTravelCardGift) {
+        for (let i = 0; i < MAX_CARD_CLAIMS_PER_TICK; i++) {
+            const read = await run('读取明信片收件箱', 'read-card-inbox', () => getTravelCardInbox());
+            const inbox = Array.isArray(read) ? read : (read?.messages || []);
+            const gifts = inbox.filter((row: any) => number(row?.kind) === 1 && String(row?.message || ''));
+            if (!gifts.length) {
+                if (i === 0) skip('no-card-gift', '明信片收件箱没有待收取的赠卡');
+                break;
+            }
+            const target = gifts[0];
+            const result = await run('收取好友赠卡', 'claim-card-gift', () => claimTravelCardGift(target.message));
+            if (!result) break;
+            summary.cards++;
+            tlog(`已收取「${target.nickname || target.uid}」赠送的明信片${result.name ? `「${result.name}」` : ''}${result.fragments ? '（重复卡已折成碎片）' : ''}`, 'success', {
+                action: 'claim-card-gift', uid: String(target.uid || ''), cardId: String(result.cardId || target.cardId || ''),
+            });
+            await pause(STEP_SPACER_MS);
+        }
+    }
+
+    // 4.5) 图鉴进度自动领取 + 文创藏品自动激活（低频区块，共用一次节流）。
+    //      这两类都是「有就做一次、之后靠服务端 claimed/star 去重」的动作，
+    //      但读快照本身要发 GetCardBook / GetCollections，故按进程级时间戳节流，
+    //      避免每 10 分钟都打这两个只读接口（网关限流主因）。
+    const wantBookClaim = automation.travel_auto_claim_book_progress === true && getBookProgress && claimBookProgressReward;
+    const wantCollectionActivate = automation.travel_auto_activate_collection === true && getCollectionActivationCandidates && activateCollection;
+    if (wantBookClaim || wantCollectionActivate) {
+        const nowMs = Date.now();
+        const lastCheck = number(collectCheckState?.lastAt);
+        if (collectCheckState && nowMs - lastCheck < COLLECT_CHECK_INTERVAL_MS) {
+            skip('collect-throttled', '图鉴进度/藏品激活距上次检查不足 30 分钟，跳过本轮');
+        } else {
+            // 推进时间戳：即便本轮读失败也按间隔前进，避免异常时每轮都重试打接口。
+            if (collectCheckState) collectCheckState.lastAt = nowMs;
+
+            if (wantBookClaim) {
+                const progress = await run('读取图鉴进度', 'read-book-progress', () => getBookProgress());
+                const claimable = (progress?.claimable || [])
+                    .map((target: any) => Number(target))
+                    .filter((target: number) => Number.isFinite(target) && target > 0)
+                    .slice(0, MAX_BOOK_PROGRESS_CLAIMS_PER_TICK);
+                if (!claimable.length) {
+                    skip('no-book-progress', `图鉴进度已收集 ${number(progress?.owned)} 种，暂无达标未领的档位`);
+                } else {
+                    for (const target of claimable) {
+                        const result = await run(`领取图鉴进度档位 ${target}`, 'claim-book-progress', () => claimBookProgressReward(target));
+                        if (!result) break;
+                        summary.bookProgress++;
+                        const rewardText = (result.items || []).map((item: any) => `${item.name || item.id}×${item.count}`).join('、');
+                        tlog(`已领取图鉴进度档位 ${target}${rewardText ? `（${rewardText}）` : ''}${result.alreadyClaimed ? '（服务端已领）' : ''}`, 'success', {
+                            action: 'claim-book-progress', target,
+                        });
+                        await pause(STEP_SPACER_MS);
+                    }
+                }
+            }
+
+            if (wantCollectionActivate) {
+                const candidates = await run('读取文创藏品激活候选', 'read-collection-candidates', () => getCollectionActivationCandidates());
+                const list = (candidates || []).slice(0, MAX_COLLECTION_ACTIVATIONS_PER_TICK);
+                if (!list.length) {
+                    skip('no-collection-activate', '文创藏品暂无收集到且未激活的');
+                } else {
+                    for (const item of list) {
+                        const result = await run(`激活文创藏品「${item.name || item.id}」`, 'activate-collection', () => activateCollection({
+                            collectionId: item.id,
+                            expectedStarLevel: 0,
+                            expectedCosts: item.expectedCosts,
+                        }));
+                        if (!result) break;
+                        summary.collections++;
+                        tlog(`已激活文创藏品「${item.name || item.id}」`, 'success', {
+                            action: 'activate-collection', collectionId: String(item.id),
+                        });
+                        await pause(STEP_SPACER_MS);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5) 自动接受同游邀请：只接受白名单里的好友。接受后直接进入对方的行程，
+    //    所以必须排在「自己出发」之前，否则本轮会先自己出发、把邀请晾着。
+    let joinedCompanion = false;
+    if (automation.travel_auto_accept_invite === true && acceptTravelInvite) {
+        const allow = travelWhiteList(automation.travel_auto_accept_uids);
+        if (!allow.length) {
+            skip('accept-no-list', '已开启自动接受同游邀请，但白名单为空（不会接受任何人）');
+        } else if (isTraveling(state)) {
+            skip('accept-traveling', '已有宠物犬在旅行中，不接受同游邀请');
+        } else {
+            const received = state?.invites?.received || [];
+            const hit = received.find((row: any) => allow.includes(String(row?.uid || '')));
+            if (!hit) {
+                skip('accept-no-hit', '收到的邀请里没有白名单好友');
+            } else {
+                const result = await run(`接受「${hit.nickname || hit.uid}」的同游邀请`, 'accept-invite', () => acceptTravelInvite(hit.uid));
+                if (result) {
+                    joinedCompanion = true;
+                    summary.accepted++;
+                    tlog(`已接受「${hit.nickname || hit.uid}」的同游邀请，本轮不再自己出发`, 'success', {
+                        action: 'accept-invite', uid: String(hit.uid || ''),
+                    });
+                    await pause(STEP_SPACER_MS);
+                    try { await refresh(); }
+                    catch (error: any) {
+                        summary.errors++;
+                        tlog(`接受邀请后刷新状态失败: ${error?.message || error}`, 'error', { action: 'refresh' });
+                    }
+                }
+            }
+        }
+    }
+
+    // 6) 自动出游：由总开关统一控制；「已在旅行中就跳过」是这里固有的业务逻辑，不再单独设开关。
+    const traveling = isTraveling(state);
+    if (traveling) {
+        const left = number(state?.trip?.remainingSec);
+        skip('traveling', `已有宠物犬在旅行中${left > 0 ? `（剩余 ${Math.ceil(left / 60)} 分钟）` : ''}，跳过本次出发`);
+    } else if (joinedCompanion) {
+        skip('joined-companion', '本轮刚接受好友的同游邀请，跳过自己出发');
+    } else if (!settleClearedThisTick && (state?.settlePending === true || state?.trip?.settlePending === true)) {
+        skip('settle-pending', '游历结算待领取，先结算再出发');
+    } else {
+        // 出发前不再单独 refresh：本轮开始已读过 state，中间的战令/赠卡/邀请检查都是只读，
+        // 不会改变旅行状态；真正会改状态的写操作（领信/结算/接受邀请）后面各自刷新过了。
+        // startTrip 里收回守护狗、买食物后仍会刷新确认，安全性不靠这次多余的全量读。
+        if (isTraveling(state)) {
+            skip('traveling', '已有宠物犬在旅行中，跳过本次出发');
+        } else if (!settleClearedThisTick && (state?.settlePending === true || state?.trip?.settlePending === true)) {
+            skip('settle-pending', '游历结算待领取，先结算再出发');
+        } else if (state) {
+            await startTrip(automation, deps, state, { summary, tlog, skip, run, pause, refresh: async () => {
+                state = await refresh();
+                return state;
+            }, getState: () => state });
+        }
+    }
+
+    // 7) 自动邀请同游：只邀请白名单里的好友，且只在出发后 60 分钟窗口内（TravelBase.invite_minutes）。
+    //    以服务端邀请列表为准：state=1 才可邀请，pending=true 表示已发过、在等对方响应，不能重复发。
+    if (automation.travel_auto_invite === true && sendTravelInvite) {
+        const allow = inviteAllowedUids;
+        if (!allow.length) {
+            skip('invite-no-list', '已开启自动邀请同游，但白名单为空（不会邀请任何人）');
+        } else if (!isTraveling(state)) {
+            skip('invite-not-traveling', '当前没有宠物犬在旅行，暂无同游邀请窗口');
+        } else if (joinedCompanion) {
+            // 刚接受别人的邀请=自己成了同行方，这一趟不该再拉第三个人
+            skip('invite-joined', '本轮刚接受好友的同游邀请，不再邀请其他人');
+        } else if (state?.invites?.inviteOpen !== true) {
+            skip('invite-closed', '同游邀请窗口未开启（出发已超过 60 分钟或已归来）');
+        } else {
+            const fresh = earlyInvitesRead ? earlyInvites : await readInvitesWithQuiet('读取同游名单');
+            // 名单没读到 / 读取降级（网关 1000032）时一律不邀请：看不到 pending 就可能重复发。
+            if (!fresh) {
+                skip('invite-read-failed', '同游名单读取失败，本轮不邀请');
+            } else if (fresh?.degraded === true) {
+                skip('invite-degraded', '同游名单读取被网关限流，本轮不邀请以免重复发送');
+            } else {
+                const sent = fresh?.sent || [];
+                const targets = allow
+                    .map(uid => sent.find((row: any) => String(row?.uid || '') === uid))
+                    .filter((row: any) => row
+                        && number(row.state) === 1
+                        && row.pending !== true
+                        && String(row.uid || ''));
+                if (!targets.length) {
+                    skip('invite-no-candidate', '白名单好友当前都不可邀请（已同行 / 旅行中 / 疲劳中 / 已发过邀请等待响应）');
+                } else {
+                    for (const row of targets.slice(0, MAX_INVITES_PER_TICK)) {
+                        const result = await run(`邀请「${row.nickname || row.uid}」同游`, 'send-invite', () => sendTravelInvite(row.uid));
+                        if (!result) break;
+                        summary.invited++;
+                        tlog(`已邀请「${row.nickname || row.uid}」同游${result.note ? `（${result.note}）` : ''}`, 'success', {
+                            action: 'send-invite', uid: String(row.uid || ''),
+                        });
+                        await pause(STEP_SPACER_MS);
+                    }
+                }
+            }
+        }
+    }
+
+    tlog(`宠物旅行自动化本轮结束：初始道具 ${summary.initial}、领信 ${summary.letters}、结算 ${summary.settle}、战令 ${summary.pass}、赠卡 ${summary.cards}、图鉴档位 ${summary.bookProgress}、藏品激活 ${summary.collections}、接受邀请 ${summary.accepted}、邀请同游 ${summary.invited}、购买 ${summary.bought}、出发 ${summary.trip}、换岗 ${summary.guard}、异常 ${summary.errors}`,
+        summary.errors ? 'error' : 'ok', summary);
+    return { skipped: false, ...summary };
+}
+
+/**
+ * 出发这一步：按加点降序选狗（遇到守护中的狗先收回）→ 选高等级食物（缺货则按货币开关买）
+ * → 选有库存的玩具 → PlaceItem → 守护位空着时补一只空闲狗看护。
+ * 任何一步读不到确认状态就停，不拿旧快照继续发写请求。
+ */
+async function startTrip(automation: any, deps: any, initialState: any, ctx: any): Promise<void> {
+    const { summary, tlog, skip, run, pause, refresh, getState } = ctx;
+    let state = initialState;
+    const allowGuardSwap = automation.travel_auto_guard_swap === true;
+    /** WithdrawDog 回包已确认收回、但状态快照仍带着守护标记的狗 id。 */
+    let clearedGuardId = '';
+    const effectiveDogs = (s: any): any[] => {
+        const dogs = Array.isArray(s?.dogs) ? s.dogs : [];
+        return clearedGuardId
+            ? dogs.map((row: any) => String(row.id) === clearedGuardId ? { ...row, guarding: false } : row)
+            : dogs;
+    };
+    const guardPresent = (s: any): boolean => {
+        const id = guardDogIdOf(s);
+        return Boolean(id && id !== clearedGuardId);
+    };
+    /** 本轮真正收回过的守护犬 id（空 = 没动守护位） */
+    let withdrawnDogId = '';
+
+    /** 不可出游原因（休息 + 守护会同时成立，日志要并列显示，便于定位「一直没出游」）。 */
+    const describeDog = (row: any): string => {
+        const name = row?.name || row?.id;
+        const guardTag = row?.guarding === true ? '（在看守）' : '';
+        if (row?.busy === true || number(row?.state) === 2) return `${name} 旅行中`;
+        if (row?.resting === true || number(row?.state) === 3 || number(row?.restRemainingSec) > 0)
+            return `${name} 休息剩余 ${Math.ceil(number(row?.restRemainingSec) / 60)} 分钟${guardTag}`;
+        if (row?.fatigued === true || number(row?.state) === 4) return `${name} 疲劳中`;
+        if (row?.guarding === true) return `${name} 守护中`;
+        return `${name} 状态 ${number(row?.state)}`;
+    };
+
+    let pick = pickTripDog(effectiveDogs(state), allowGuardSwap);
+    if (pick?.needWithdraw) {
+        const target = pick.dog;
+        const result = await run('收回守护中的宠物犬', 'withdraw-guard', () => deps.withdrawTravelDog());
+        if (!result) return;
+        tlog(`已收回守护中的「${target.name || target.id}」，按旅行加点重新选狗`, 'success', { action: 'withdraw-guard', dogId: target.id });
+        await pause(STEP_SPACER_MS);
+        try { state = await refresh(); }
+        catch (error: any) {
+            summary.errors++;
+            tlog(`收回后刷新状态失败: ${error?.message || error}，本轮不出发`, 'error', { action: 'refresh' });
+            return;
+        }
+        // 守护位走独立接口，偶尔仍带回刚收回的那只：以 WithdrawDog 回包为准清掉本地守护标记，
+        // 避免「收回成功却整轮判成没有可出游的狗」。
+        const withdrawnId = String(result.dogId || target.id);
+        withdrawnDogId = withdrawnId;
+        if (guardDogIdOf(state) === withdrawnId) clearedGuardId = withdrawnId;
+        // 收回只解除守护占用，不动休息倒计时：必须用收回后的新快照整轮重扫。
+        pick = pickTripDog(effectiveDogs(state), false);
+    }
+    if (!pick) {
+        // 收回过守护狗却没能出发：不能因为这次换岗就把农场的看守位弄空。
+        if (withdrawnDogId && !guardPresent(state)) {
+            const row = rankTravelDogs(effectiveDogs(state)).find((item: any) => String(item.id) === String(withdrawnDogId));
+            const restored = await run('恢复守护位', 'restore-guard', () => deps.deployTravelDog(withdrawnDogId));
+            if (restored)
+                tlog(`本轮没找到能出游的狗，已让「${row?.name || withdrawnDogId}」恢复看护`, 'info', {
+                    action: 'restore-guard', dogId: withdrawnDogId,
+                });
+        }
+        const ranked = rankTravelDogs(effectiveDogs(state));
+        const guarding = ranked.filter((row: any) => row?.guarding === true);
+        let reason = ranked.length
+            ? `没有可出游的宠物犬（${ranked.map(describeDog).join('、')}）`
+            : '没有可出游的宠物犬（都在旅行、守护或未解锁）';
+        if (guarding.length && !allowGuardSwap)
+            reason += `；${guarding.map((row: any) => row.name || row.id).join('、')} 在守护中，开启「看护换岗」后可召回出游`;
+        skip('no-dog', reason);
+        return;
+    }
+    const dog = pick.dog;
+
+    // 食物：已解锁的高等级优先；选中那份库存为 0 时按允许货币买 1 份，买完重读确认。
+    let food = pickTravelFood(state, automation);
+    if (!food) {
+        skip('no-food', '没有已解锁且可购买（货币开关允许）的行囊食物，跳过出发');
+        return;
+    }
+    if (number(food.owned) <= 0) {
+        if (automation.travel_auto_buy_food !== true || !food.shop?.goodsId) {
+            skip('no-food', '高等级食物库存为 0 且不允许自动购买，跳过出发');
+            return;
+        }
+        const bought = await run(`购买「${food.name || food.id}」`, 'buy-food', () => deps.buyTravelFood(food.shop.goodsId, 1));
+        if (!bought) return;
+        summary.bought++;
+        tlog(`已购买「${food.name || food.id}」×1（${food.currency || food.shop?.currency_id || ''} ${number(food.price)}）`, 'success', { action: 'buy-food', goodsId: food.shop.goodsId });
+        await pause(STEP_SPACER_MS);
+        try { state = await refresh(); }
+        catch (error: any) {
+            summary.errors++;
+            tlog(`购买后刷新状态失败: ${error?.message || error}，本轮不出发`, 'error', { action: 'refresh' });
+            return;
+        }
+        const fresh = (state?.foods || []).find((row: any) => String(row.id) === String(food.id));
+        if (!fresh || number(fresh.owned) <= 0) {
+            summary.errors++;
+            tlog(`购买后「${food.name || food.id}」库存仍为 0，本轮不出发`, 'error', { action: 'buy-food' });
+            return;
+        }
+        food = fresh;
+        // 买完可能同时改了狗/玩具状态（服务端回包是全量状态），重新按加点确认出游狗。
+        if (!rankTravelDogs(effectiveDogs(state)).some((row: any) => String(row.id) === String(dog.id) && canTravel(row))) {
+            skip('dog-state-changed', '购买后宠物犬状态变化，本轮不出发，下一轮重新选狗');
+            return;
+        }
+    }
+
+    const toy = pickTravelToy(state);
+    const trip = await run('自动出发', 'place-item', () => deps.placeTravelItem({
+        foodId: food.id,
+        // 玩具没库存就不带：服务层会把空 toyId 变成省略的 toy 子消息。
+        toyId: toy ? toy.id : '',
+        dogId: dog.id,
+        foodCount: 1,
+        toyCount: 1,
+    }));
+    if (!trip) return;
+    summary.trip++;
+    // autoSettled：出发撞 1049003 时服务层已自动补领上一趟结算并重发成功。
+    if (trip.autoSettled)
+        tlog('出发前发现上一趟游历结算未领，已自动领取并重新出发', 'success', { action: 'auto-settle', dogId: dog.id });
+    tlog(`已出发：「${dog.name || dog.id}」带「${food.name || food.id}」×1${toy ? ` + 「${toy.name || toy.id}」×1` : '（无玩具库存，不带玩具）'}`, 'success', {
+        action: 'place-item', dogId: dog.id, foodId: food.id, toyId: toy ? toy.id : '',
+    });
+
+    // 出发成功后只要守护位空着就补看护：不再要求「本轮召回过」，也不重复覆盖已有守护狗。
+    if (!allowGuardSwap) return;
+    await pause(STEP_SPACER_MS);
+    try { state = await refresh(); }
+    catch (error: any) {
+        summary.errors++;
+        tlog(`出发后刷新状态失败: ${error?.message || error}，本轮不换岗`, 'error', { action: 'refresh' });
+        return;
+    }
+    const after = getState() || state;
+    if (guardPresent(after)) {
+        skip('guard-exists', '出发后已有宠物犬在看护，无需换岗');
+        return;
+    }
+    const guard = rankTravelDogs(effectiveDogs(after))
+        .find((row: any) => canGuard(row, dog.id));
+    if (!guard) {
+        skip('no-guard', '出发后没有可看护的宠物犬（其它狗都在旅行或疲劳中，或只有这一只）');
+        return;
+    }
+    const deployed = await run('启用另一条宠物犬看护', 'deploy-guard', () => deps.deployTravelDog(guard.id));
+    if (!deployed) return;
+    summary.guard++;
+    tlog(`已让「${guard.name || guard.id}」接替看护`, 'success', { action: 'deploy-guard', dogId: guard.id });
+}
+
+let travelAutomation: any = null;
+let lastIntervalMs = 0;
+/** 进程级初始道具领取标记：成功一次后本进程不再重复请求（服务端本身幂等）。 */
+const initialClaimState = { done: false };
+/** 图鉴进度/藏品激活低频检查的进程级时间戳，避免每轮都打 GetCardBook / GetCollections。 */
+const collectCheckState = { lastAt: 0 };
+
+/** 单轮定时器回调：注入 worker 进程内的旅行服务（连接上下文由 sendMsgAsync 持有）。 */
+async function runTravelTick(scheduler: any, isReady: () => boolean): Promise<void> {
+    const { log } = require('../utils/utils');
+    if (!isReady()) return;
+    const { getAutomation } = require('../models/store');
+    const { runExclusiveAutomationTask } = require('./automation-lock');
+    const automation = getAutomation() || {};
+    if (!isTravelAutomationEnabled(automation)) {
+        if (scheduler) {
+            scheduler.clear('travel_initial');
+            scheduler.clear('travel_interval');
+            lastIntervalMs = 0;
+        }
+        return;
+    }
+    if (!travelAutomation) {
+        const service = require('./activity-center');
+        const { getServerTimeSec } = require('../utils/utils');
+        travelAutomation = (config: any) => runTravelAutomation(config, {
+            // 自动化只读 trip 分区：全量 all 会并发发 7 个只读 RPC（含日记/地图/卡册），
+            // 自动化一轮要读 9 次，等于每 10 分钟多打几十个用不到的接口，是网关限流的主因。
+            // trip 分区已包含 trip/letters/settlePending/dogs/foods/toys/invites/guardDogId/starter 等全部自动化字段。
+            getTravelActivity: () => service.getTravelTrip(),
+            getTravelPass: () => service.getTravelPass(),
+            claimTravelInitialItem: () => service.claimTravelInitialItem(),
+            initialClaimState,
+            claimTravelLetter: () => service.claimTravelLetter(),
+            claimTravelSettle: () => service.claimTravelSettle(),
+            claimTravelPass: () => service.claimTravelPass(),
+            buyTravelFood: (goodsId: unknown, count: unknown) => service.buyTravelFood(undefined, goodsId, count),
+            placeTravelItem: (input: any) => service.placeTravelItem(undefined, input),
+            withdrawTravelDog: () => service.withdrawTravelDog(),
+            deployTravelDog: (dogId: unknown) => service.deployTravelDog(undefined, dogId),
+            getTravelCardInbox: () => service.getTravelCardInbox(),
+            claimTravelCardGift: (message: unknown) => service.claimTravelCardGift(undefined, message),
+            getBookProgress: () => service.getBookProgress(),
+            claimBookProgressReward: (target: unknown) => service.claimBookProgressReward(undefined, target),
+            getCollectionActivationCandidates: () => {
+                const collections = require('./collections');
+                return collections.getActivationCandidates();
+            },
+            activateCollection: (input: any) => {
+                const collections = require('./collections');
+                return collections.operateCollections('upgrade', input);
+            },
+            collectCheckState,
+            getTravelInvites: () => service.getTravelInvites(),
+            sendTravelInvite: (uid: unknown) => service.sendTravelInvite(undefined, uid),
+            acceptTravelInvite: (uid: unknown) => service.acceptTravelInvite(undefined, uid),
+            getServerTimeSec,
+            log,
+        });
+    }
+    await runExclusiveAutomationTask('travel', async () => {
+        if (!isReady()) return;
+        try {
+            await travelAutomation(getAutomation() || {});
+        } catch (error: any) {
+            log('活动', `宠物旅行自动化本轮异常: ${error?.message || error}`, {
+                module: 'activity', event: '宠物旅行自动', result: 'error',
+            });
+        }
+    });
+}
+
+function startTravelTimer(scheduler: any, isReady: () => boolean): void {
+    if (!isReady()) return;
+    const { getAutomation } = require('../models/store');
+    if (!isTravelAutomationEnabled(getAutomation())) {
+        scheduler.clear('travel_initial');
+        scheduler.clear('travel_interval');
+        lastIntervalMs = 0;
+        return;
+    }
+    if (typeof scheduler.has === 'function' && scheduler.has('travel_interval') && lastIntervalMs === TRAVEL_CHECK_INTERVAL_MS) return;
+    scheduler.clear('travel_initial');
+    scheduler.clear('travel_interval');
+    lastIntervalMs = TRAVEL_CHECK_INTERVAL_MS;
+    scheduler.setTimeoutTask('travel_initial', TRAVEL_INITIAL_DELAY_MS, () => {
+        runTravelTick(scheduler, isReady).catch(() => null);
+    });
+    scheduler.setIntervalTask('travel_interval', TRAVEL_CHECK_INTERVAL_MS, () => {
+        runTravelTick(scheduler, isReady).catch(() => null);
+    }, { phaseMs: TRAVEL_CHECK_PHASE_MS });
+}
+
+module.exports = {
+    runTravelAutomation,
+    startTravelTimer,
+    isTravelAutomationEnabled,
+    rankTravelDogs,
+    canTravel,
+    canGuard,
+    pickTripDog,
+    guardDogIdOf,
+    travelWhiteList,
+    pickTravelFood,
+    pickTravelToy,
+    isTraveling,
+    TRAVEL_AUTOMATION_KEYS,
+    TRAVEL_CHECK_INTERVAL_MS,
+    TRAVEL_CHECK_PHASE_MS,
+    TRAVEL_INITIAL_DELAY_MS,
+    TRAVEL_ACTIVITY_BEGIN_SEC,
+    TRAVEL_ACTIVITY_END_SEC,
+    CURRENCY_SWITCH,
+};

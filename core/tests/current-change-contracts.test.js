@@ -85,7 +85,8 @@ test('微信凭据模块保持安全边界并新增 peek / 回滚能力', () => 
 
     assert.match(read('core/src/services/json-db.ts'), /mode:\s*0o600/);
     assert.match(read('core/src/config/runtime-paths.ts'), /FARM_DATA_DIR/);
-    assert.match(read('core/src/services/wx-login/service.ts'), /REFRESH_TOKEN_URL/);
+    assert.match(read('core/src/services/wx-login/service.ts'), /channel\.refresh/);
+    assert.match(read('core/src/services/wx-login/channels/credentials.ts'), /YYB_REFRESH_TOKEN_URL/);
     assert.match(read('core/src/services/wx-login/constants.ts'), /TARGET_APP_ID/);
     assert.match(read('core/src/services/wx-login/types.ts'), /WxCredentialSnapshot/);
     assert.match(read('core/src/services/wx-login/reconnect-config.ts'), /DEFAULT_WX_KICKOUT_RELOGIN/);
@@ -154,6 +155,17 @@ test('测试基线不会脱离构建，也不会污染真实 core/data', () => {
     assert.match(read('core/tests/friend-pet-cache.test.js'), /os\.tmpdir\(\)/);
     const recoveryTests = read('core/tests/wx-kickout-recovery.test.js');
     assert.match(recoveryTests, /await task\.fn\(\);[\s\S]{0,240}tasks\.delete\(name\)/);
+});
+
+test('限时活动下线后不再排程对应的写动作', () => {
+    // 以薯换福自动化已下线：core/src/services/yishuhuanfu-auto.ts 与 core/src/config/yishu-sell-config.ts
+    // 不再参与运行时，手工活动页与路由仍保留。
+    assert.doesNotMatch(read('core/src/core/worker.ts'), /startYishuTimer/);
+    assert.doesNotMatch(read('core/src/config/account-config-rules.ts'), /yishu_claim_seed/);
+    assert.doesNotMatch(read('core/src/types/config.ts'), /yishu_claim_seed/);
+    assert.match(read('core/src/controllers/admin/activity-center/travel-routes.ts'), /\/travel\/card\/gift/);
+    // 协议实证文档：docs/travel-protocol-reference.md 与 docs/travel-protocols.md 同步留档
+    assert.match(read('docs/travel-protocol-reference.md'), /GetCardInbox|CardBookService/);
 });
 
 // core/src/services/farm/planting.ts

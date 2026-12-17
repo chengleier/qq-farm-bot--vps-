@@ -22,7 +22,7 @@ test('scan -> one-use credential ticket -> persisted account -> settings and red
     WxLoginService.prototype.poll = async () => 'authorized';
     WxLoginService.prototype.confirm = async session => Object.assign(session, {
         openid: 'openid', nickname: 'nickname', loginBuffer: 'private-buffer',
-        refreshtoken: 'private-refresh', accesstoken: 'private-access',
+        refreshToken: 'private-refresh', accessToken: 'private-access',
     });
     WxLoginService.prototype.issueCode = async () => `scan-code-${++issue}`;
     const starts = [];

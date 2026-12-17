@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ActivityLabels, ActivitySection, ActivitySectionKey } from '@/components/activity/types'
+import type { ActivityLabels, ActivitySection, ActivitySectionKey, SolarAnswerResult, SolarAnswerSubmitPayload } from '@/components/activity/types'
 import { storeToRefs } from 'pinia'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import api from '@/api'
@@ -17,6 +17,7 @@ import RanchActivitiesPanel from '@/components/ranch/RanchActivitiesPanel.vue'
 import RanchSceneHost from '@/components/ranch/RanchSceneHost.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { CHARITY_FLOWER_ACTIVITY_WINDOW, isWithinActivityWindowMs, PET_DIARY_ACTIVITY_WINDOW, RAIN_POEM_ACTIVITY_WINDOW, SHARE_REWARD_ACTIVITY_WINDOW, WISH_SIGN_ACTIVITY_WINDOW } from '@/constants/activity-windows'
+import { toActivityReward } from '@/utils/activity-center'
 import { useAccountStore } from '@/stores/account'
 import { useActivityStore } from '@/stores/activity'
 import { useSceneStore } from '@/stores/scene'
@@ -25,6 +26,7 @@ import { useToastStore } from '@/stores/toast'
 const MilkTeaActivityPanel = defineAsyncComponent(() => import('@/components/activity/MilkTeaActivityPanel.vue'))
 const MugeActivityPanel = defineAsyncComponent(() => import('@/components/activity/MugeActivityPanel.vue'))
 const PetDiaryActivityPanel = defineAsyncComponent(() => import('@/components/activity/PetDiaryActivityPanel.vue'))
+const ChuanShuActivityPanel = defineAsyncComponent(() => import('@/components/activity/ChuanShuActivityPanel.vue'))
 
 const L: ActivityLabels = {
   title: '活动中心',
@@ -119,7 +121,7 @@ const petDiaryActivityActive = computed(() => isWithinActivityWindowMs(PET_DIARY
 const selectedActivity = ref<string | null>(null)
 const activityStatusFilter = ref<'active' | 'upcoming' | 'ended'>('active')
 const activeSection = ref<ActivitySectionKey>('journey')
-type AdaptedActivityKey = 'pet-diary' | 'rain-poem' | 'charity-flower' | 'milk-tea' | 'wish-sign' | 'share-reward' | 'muge' | 'yishuhuanfu'
+type AdaptedActivityKey = 'pet-diary' | 'rain-poem' | 'charity-flower' | 'milk-tea' | 'wish-sign' | 'share-reward' | 'muge' | 'yishuhuanfu' | 'chuanshu'
 
 // 服务端玩法标识（activity-gameplay-registry）到本页详情面板的映射。
 const ACTIVITY_DETAIL_TARGET_KEYS: Record<string, AdaptedActivityKey | undefined> = {
@@ -131,6 +133,7 @@ const ACTIVITY_DETAIL_TARGET_KEYS: Record<string, AdaptedActivityKey | undefined
   happy: 'share-reward',
   muge: 'muge',
   yishuhuanfu: 'yishuhuanfu',
+  chuanshu: 'chuanshu',
 }
 const ACTIVITY_GAMEPLAY_LABELS: Record<string, string> = {
   pet: '萌宠成长',
@@ -144,6 +147,7 @@ const ACTIVITY_GAMEPLAY_LABELS: Record<string, string> = {
   stellar: '星垂野',
   muge: '牧歌初启',
   yishuhuanfu: '以薯换福',
+  chuanshu: '川蜀纪行',
 }
 
 interface ActivityDirectoryWindow {
@@ -237,6 +241,9 @@ const activityCards = computed(() => {
   const source = groups.length ? groups : fallbackGroups
   if (!source.some(group => group.activityIds.includes(2026110100)))
     source.push({ id: 2026110100, title: '奶茶热销中', startTime: 1792029600, endTime: 1794844799, activityIds: [2026110100], gameplayKeys: ['milk'] })
+  // 川蜀纪行卡片不依赖服务端是否下发窗口：时间已由协议与界面文案核对，卡片始终登记并按时间置灰。
+  if (!source.some(group => group.activityIds.includes(2026122501)))
+    source.push({ id: 2026122501, title: '川蜀纪行', startTime: 1796954400, endTime: 1799510399, activityIds: [2026122500, 2026122501], gameplayKeys: ['chuanshu'], detailTarget: 'chuanshu' })
   const cards = source.map((group) => {
     // 服务端按活动 ID 静态登记的玩法标识决定详情页用哪个面板；缺标识即未适配。
     const adapted = ACTIVITY_DETAIL_TARGET_KEYS[group.detailTarget || '']
@@ -254,7 +261,9 @@ const activityCards = computed(() => {
                   ? 'pet-diary'
                   : (group.activityIds.includes(2026111707) || group.activityIds.includes(2026111708))
                     ? 'yishuhuanfu'
-                    : null)
+                    : group.activityIds.includes(2026122501)
+                      ? 'chuanshu'
+                      : null)
                 ?? null
     const window = { startMs: group.startTime * 1000, endMs: group.endTime * 1000 }
     const hue = Math.abs(group.id * 37) % 360
@@ -263,9 +272,9 @@ const activityCards = computed(() => {
       key: String(group.id),
       activityIds: group.activityIds,
       adaptedKey: adapted,
-      title: adapted === 'pet-diary' ? '萌宠日记' : group.title || `活动 ${group.id}`,
+      title: adapted === 'pet-diary' ? '萌宠日记' : adapted === 'chuanshu' ? '川蜀纪行' : group.title || `活动 ${group.id}`,
       description: adapted
-        ? adapted === 'yishuhuanfu' ? '领红薯种子、分享暴击、按好友收购价卖蜜薯与福气兑换' : adapted === 'milk-tea' ? '经营奶茶小店、兑换商店与兼职工作' : adapted === 'pet-diary' ? '查看比熊成长、爪印手记、拾物小铺与比熊赠礼' : adapted === 'charity-flower' ? '查看爱心、公益进度与奖励状态' : adapted === 'wish-sign' ? '查看祈愿状态、祈愿池和每日奖励' : adapted === 'share-reward' ? '查看每日快乐值与档位进度' : adapted === 'muge' ? '全服庆贺、好友同游、成长手册与牧歌人格' : '查看天气、每日进度与气象研究'
+        ? adapted === 'chuanshu' ? '查看川蜀纪行战令与旅程奖励；宠物旅行、游历地图与纪念册在「个人 → 宠物旅行」' : adapted === 'yishuhuanfu' ? '领红薯种子、分享暴击、按好友收购价卖蜜薯与福气兑换' : adapted === 'milk-tea' ? '经营奶茶小店、兑换商店与兼职工作' : adapted === 'pet-diary' ? '查看比熊成长、爪印手记、拾物小铺与比熊赠礼' : adapted === 'charity-flower' ? '查看爱心、公益进度与奖励状态' : adapted === 'wish-sign' ? '查看祈愿状态、祈愿池和每日奖励' : adapted === 'share-reward' ? '查看每日快乐值与档位进度' : adapted === 'muge' ? '全服庆贺、好友同游、成长手册与牧歌人格' : '查看天气、每日进度与气象研究'
         : ACTIVITY_CLIENT_PREVIEWS.some(item => item.title === group.title || item.ids.some(id => group.activityIds.includes(id)))
           ? '已读取客户端静态预览，动态规则待服务端开放'
           : '暂未适配详情',
@@ -279,6 +288,7 @@ const activityCards = computed(() => {
         'share-reward': 'i-carbon-share',
         'muge': 'i-carbon-music',
         'yishuhuanfu': 'i-carbon-repeat',
+        'chuanshu': 'i-carbon-palm-tree',
       }[adapted || ''] || 'i-carbon-calendar',
       image: adapted === 'milk-tea' ? '/activity/milk-tea/img_s4Main_bg.png' : adapted === 'pet-diary' ? '/activity/pet-diary/scene-home-adult.webp?v=20260912' : adapted === 'wish-sign' ? '/activity/wish-sign/card-bg.svg' : adapted === 'share-reward' ? '/activity/share-reward/card-bg.svg' : adapted === 'rain-poem' ? '/activity/rain-poem/day-rain-bg.jpg' : adapted === 'muge' ? '/activity-assets/muge/icon.png' : adapted === 'yishuhuanfu' ? '/activity/yishuhuanfu/card-bg.svg' : '',
       imagePosition: adapted === 'pet-diary' ? 'center 64%' : 'center',
@@ -423,6 +433,19 @@ async function claimSolar(term: { id: number, title?: string }) {
     : toast.error(result?.error || '节令小札领取失败')
 }
 
+/** 星垂野页签里的节令卡片也要能自答：走和自动答题同一个后端动作，选项由用户自己选。 */
+async function answerSolar(payload: SolarAnswerSubmitPayload): Promise<SolarAnswerResult> {
+  if (!currentAccountId.value)
+    return { ok: false, error: '请先选择账号' }
+  const result = await activityStore.answerHeluSolar(currentAccountId.value, payload)
+  if (!result?.ok)
+    return { ok: false, error: result?.error || '答题失败' }
+  const rewards = (Array.isArray(result.data?.rewards) ? result.data.rewards : [])
+    .filter(Boolean)
+    .map((item: any) => toActivityReward(item))
+  return { ok: true, correct: result.data?.correct !== false, rewards }
+}
+
 async function exchangeStarSand(item: { id: number, itemName?: string, name?: string }, count: number) {
   if (!currentAccountId.value)
     return
@@ -535,25 +558,18 @@ onUnmounted(() => {
 
     <section v-if="!selectedActivity" class="space-y-4">
       <header class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-3">
-          <div class="flex items-baseline gap-2">
-            <h1 class="text-lg text-gray-900 font-semibold dark:text-white">
-              活动中心
-            </h1>
-            <span class="text-xs text-gray-400">{{ activityCards.length }} 个活动</span>
-          </div>
-          <div class="inline-flex rounded-lg bg-gray-100 p-0.5 dark:bg-gray-800" role="group" aria-label="活动状态筛选">
-            <button
-              v-for="filter in activityStatusFilters"
-              :key="filter.key"
-              class="rounded-md px-2.5 py-1 text-xs transition"
-              :class="activityStatusFilter === filter.key ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-700 dark:text-white' : 'text-gray-500 hover:text-gray-900 dark:hover:text-white'"
-              :aria-pressed="activityStatusFilter === filter.key"
-              @click="activityStatusFilter = filter.key"
-            >
-              {{ filter.label }}
-            </button>
-          </div>
+        <span class="text-[var(--text-meta)] text-[var(--text-3)]">{{ activityCards.length }} 个活动</span>
+        <div class="segmented" role="group" aria-label="活动状态筛选">
+          <button
+            v-for="filter in activityStatusFilters"
+            :key="filter.key"
+            class="segmented-item"
+            :class="{ 'is-active': activityStatusFilter === filter.key }"
+            :aria-pressed="activityStatusFilter === filter.key"
+            @click="activityStatusFilter = filter.key"
+          >
+            {{ filter.label }}
+          </button>
         </div>
       </header>
 
@@ -561,7 +577,7 @@ onUnmounted(() => {
         <button
           v-for="card in filteredActivityCards"
           :key="card.key"
-          class="group relative min-h-52 overflow-hidden rounded-lg text-left text-white shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-cyan-500"
+          class="group relative min-h-52 overflow-hidden rounded-xl text-left text-white shadow-[var(--shadow-1)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[var(--theme-primary)]"
           :class="card.status === 'ended' ? 'cursor-not-allowed grayscale saturate-0' : 'hover:-translate-y-0.5 hover:shadow-lg'"
           :disabled="card.status === 'ended'"
           @click="selectedActivity = card.key"
@@ -670,6 +686,9 @@ onUnmounted(() => {
     -->
     <div v-else-if="selectedActivityCard?.adaptedKey === 'yishuhuanfu' && selectedActivityCard.status === 'active'">
       <YishuHuanfuActivityPanel @back="selectedActivity = null" />
+    </div>
+    <div v-else-if="selectedActivityCard?.adaptedKey === 'chuanshu' && selectedActivityCard.status === 'active'">
+      <ChuanShuActivityPanel @back="selectedActivity = null" />
     </div>
     <div v-else-if="selectedActivityCard?.adaptedKey === 'muge' && selectedActivityCard.status === 'active'">
       <MugeActivityPanel @back="selectedActivity = null" />
@@ -785,7 +804,7 @@ onUnmounted(() => {
               <code v-for="id in selectedActivityCard.activityIds" :key="id" class="rounded bg-gray-50 px-2 py-1 text-xs text-gray-600 dark:bg-gray-900/40 dark:text-gray-300">{{ id }}</code>
             </div>
             <div v-if="selectedActivityCard.gameplayLabels.length" class="mt-3 flex flex-wrap gap-1.5">
-              <span v-for="label in selectedActivityCard.gameplayLabels" :key="label" class="rounded bg-cyan-50 px-1.5 py-0.5 text-[11px] text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-200">{{ label }}</span>
+              <span v-for="label in selectedActivityCard.gameplayLabels" :key="label" class="rounded bg-cyan-50 px-1.5 py-0.5 text-[12px] text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-200">{{ label }}</span>
             </div>
             <p v-else class="mt-3 text-xs text-gray-400">
               服务端仅登记活动名称与开放时间，玩法节点尚未下发。
@@ -849,6 +868,7 @@ onUnmounted(() => {
         :solar-terms="activity?.solarTerms"
         :loading="solarClaimLoading"
         :labels="L"
+        :submit-answer="answerSolar"
         @claim="claimSolar"
       />
     </template>

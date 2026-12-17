@@ -1,7 +1,7 @@
 import type { AccountConfig, AutomationConfig, BagSeedFallbackStrategy, FertilizerLandType, FertilizerMode, IntervalConfig, PlantingStrategy, QuietHoursConfig } from '../types/config';
 const { parseHourOfDay } = require('../utils/hour-of-day');
 const { RANCH_AUTOMATION_DEFAULTS, normalizeRanchSetting, migrateRanchMarketAutomation } = require('./ranch-automation');
-const { normalizeYishuSellAfterTime } = require('./yishu-sell-config');
+const { normalizeTravelSwitches } = require('./travel-activity-window');
 
 
 const ALLOWED_PLANTING_STRATEGIES: PlantingStrategy[] = ['preferred', 'level', 'max_exp', 'max_fert_exp', 'max_profit', 'max_fert_profit', 'bag_priority', 'task_priority'];
@@ -61,22 +61,39 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         fertilizer_land_types: [...DEFAULT_FERTILIZER_LAND_TYPES],
         fertilizer_smart_seconds: 300,
         skip_own_weed_bug: true,
+        // 默认跟随一键务农清掉黄金虫/足球/乌云：这三类只有农场主自己能清，留着会一直占着地块。
+        golden_bug_clear: true,
+        // 放黄金虫会消耗背包道具，默认关，由用户主动开启并自行设定保留数量。
+        friend_golden_bug: false,
+        // 节令奖励是纯收益，但会让每次刷新多一次查询，默认仍交给用户开启。
+        star_solar_claim: false,
+        // 宠物旅行是限时活动的写动作，主开关默认关；子开关保持可用，开启主开关后即可按下面粒度调整。
+        travel_auto_enabled: false,
+        travel_auto_claim_letter: true,
+        travel_auto_claim_settle: true,
+        travel_auto_claim_pass: true,
+        travel_auto_claim_initial: true,
+        // 旧字段保留给已有配置；自动出游现在只由 travel_auto_enabled 控制
+        travel_auto_start_trip: true,
+        travel_auto_buy_food: true,
+        travel_auto_buy_allow_gold: true,
+        travel_auto_buy_allow_coupon: false,
+        travel_auto_buy_allow_diamond: false,
+        travel_auto_guard_swap: true,
+        travel_auto_claim_card: true,
+        /** 图鉴进度达标就自动领取对应档位奖励（幂等，已领的不会重复发） */
+        travel_auto_claim_book_progress: true,
+        /** 文创藏品收集到后自动激活（0→1 星，只激活不额外升星） */
+        travel_auto_activate_collection: true,
+        // 同游邀请 / 接受默认关：必须先填白名单，否则等于给全部好友发邀请
+        travel_auto_invite: false,
+        travel_auto_accept_invite: false,
+        travel_auto_invite_uids: [] as string[],
+        travel_auto_accept_uids: [] as string[],
         // 默认跟随一键务农清理别人放置的道具（点燃烟花还能拿经验）；
         // 想留着自己点掉或录屏时再打开这个跳过开关。
         skip_auto_social_cleanup: false,
         show_manual_fertilizer: true,
-        // 以薯换福按本项目保守默认：会改状态的自动动作全部关闭，由用户主动开启。
-        yishu_claim_seed: false,
-        yishu_share: false,
-        yishu_auto_sell: false,
-        yishu_claim_commission: false,
-        yishu_sell_fallback_own: false,
-        yishu_scan_friend_limit: 20,
-        // 默认两小时比价一次：cmd 92 逐个查铺子比较重，间隔拉长可以少打网关。
-        yishu_scan_interval_minutes: 120,
-        yishu_sell_min_count: 1,
-        // 默认 14:00 开始卖：这个点好友大多已分享、暴击加成齐全，报价更高；空串 = 不限时段（用户可显式选）。
-        yishu_sell_after_time: '14:00',
     },
     plantingStrategy: 'max_exp',
     prioritize2x2Crops: false,
@@ -314,7 +331,8 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             continue;
         }
         // 幼崽优先顺序是数组，浅拷贝会让各账号共享同一个引用。
-        if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority') {
+        if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority'
+            || key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
             automation[key] = [...((srcAutomation as any)[key] ?? automation[key])];
             continue;
         }
@@ -325,6 +343,8 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
         }
         if (srcAutomation[key] !== undefined) (automation as any)[key] = (srcAutomation as any)[key];
     }
+    // 限时活动结束后把历史开关一并归一化为关闭，配置保存时写回，定时任务也不会再被拉起。
+    normalizeTravelSwitches(automation as Record<string, any>);
 
     const rawBlacklist: number[] = Array.isArray(base.friendBlacklist) ? base.friendBlacklist : [];
     const rawRanchFriendBlacklist: number[] = Array.isArray(base.ranchFriendBlacklist) ? base.ranchFriendBlacklist : [];
@@ -415,15 +435,11 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = DEFAUL
                 (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
             } else if (k === 'fertilizer_smart_seconds') {
                 cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
-            } else if (k === 'yishu_scan_friend_limit') {
-                (cfg.automation as any)[k] = Math.max(1, Math.min(200, Number.parseInt(String(v), 10) || 60));
-            } else if (k === 'yishu_scan_interval_minutes') {
-                (cfg.automation as any)[k] = Math.max(5, Math.min(720, Number.parseInt(String(v), 10) || 120));
-            } else if (k === 'yishu_sell_min_count') {
-                (cfg.automation as any)[k] = Math.max(1, Math.min(10000, Number.parseInt(String(v), 10) || 1));
-            } else if (k === 'yishu_sell_after_time') {
-                // 时间字段需独立归一化；落入布尔兜底会使时间闸门失效。
-                (cfg.automation as any)[k] = normalizeYishuSellAfterTime(v);
+            } else if (k === 'travel_auto_invite_uids' || k === 'travel_auto_accept_uids') {
+                // 白名单是数组项，落入布尔兜底会写成 true，等于给所有好友发邀请。
+                (cfg.automation as any)[k] = Array.isArray(v)
+                    ? [...new Set(v.map(uid => String(uid ?? '').trim()).filter(uid => /^[1-9]\d{4,19}$/.test(uid)))]
+                    : [];
             } else if (k === 'close_friend_auto_interval_minutes') {
                 // 数值档位同样不能落布尔兜底，否则间隔会被写成 true。
                 (cfg.automation as any)[k] = normalizeCloseFriendAutoIntervalMinutes(v);

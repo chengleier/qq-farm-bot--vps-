@@ -63,6 +63,10 @@ export interface AutomationConfig {
   fertilizer_buy_organic?: boolean
   fertilizer_buy_normal?: boolean
   mall_coupon_gift_buy?: boolean
+  /** 自动领取四川图鉴进度达标档位的奖励 */
+  travel_auto_claim_book_progress?: boolean
+  /** 文创藏品收集到后自动激活（0→1 星，只激活不升星） */
+  travel_auto_activate_collection?: boolean
   mystery_shop_auto_buy?: boolean
   mystery_shop_allow_gold?: boolean
   mystery_shop_allow_coupon?: boolean
@@ -81,8 +85,6 @@ export interface AutomationConfig {
   fertilizer_multi_season?: boolean
   fertilizer_land_types?: string[]
   fertilizer_smart_seconds?: number
-  /** 以薯换福：到点后才开始卖薯（"HH:MM"，空串=不限）。 */
-  yishu_sell_after_time?: string
   // 牧场牧草机余量低于该百分比时才会自动补满（1–100），后端默认 20。
   ranch_grass_threshold_percent?: number
   ranch_market_organic?: boolean

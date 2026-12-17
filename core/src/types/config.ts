@@ -63,32 +63,57 @@ export interface AutomationConfig extends RanchAutomationConfig {
   fertilizer_smart_seconds: number;
   skip_own_weed_bug: boolean;
   /**
+   * 巡田自动务农时清掉地里已放置的地块级互动道具（黄金虫 301101、足球 301102、乌云 5006）。
+   * 这三类只有农场主自己能清，好友帮助清不掉；关掉后自动模式留着不处理，手动「一键务农」不受影响。
+   */
+  golden_bug_clear: boolean;
+  /**
+   * 好友捣乱时优先用背包里的黄金虫（301101）代替普通虫。
+   * 受 goldenBugKeepCount（背包保留数量）与 goldenBugRoundLimit（单轮上限）约束，
+   * 且只在「好友捣乱」主开关开启时才会用——不会因为开了这个细分开关就额外去放虫。
+   */
+  friend_golden_bug: boolean;
+  /**
+   * 自动领取节令小札 / 节令奖励。
+   * 只领服务端明确可领取（V2 窗口开放且未领）的那几条，不猜状态、不重复提交。
+   */
+  star_solar_claim: boolean;
+  /** 宠物旅行自动化主开关；关闭时所有旅行写动作都不排程。 */
+  travel_auto_enabled: boolean;
+  travel_auto_claim_letter: boolean;
+  travel_auto_claim_settle: boolean;
+  travel_auto_claim_pass: boolean;
+  /** 出行初始道具（见面礼）：空请求、服务端幂等，重复调用不会重复发奖。 */
+  travel_auto_claim_initial: boolean;
+  /** @deprecated 旧的自动出游开关，已合并进 travel_auto_enabled；保留字段只为兼容旧配置。 */
+  travel_auto_start_trip: boolean;
+  travel_auto_buy_food: boolean;
+  /** 库存为 0 时允许用来买食物的货币：默认只开金币。 */
+  travel_auto_buy_allow_gold: boolean;
+  travel_auto_buy_allow_coupon: boolean;
+  travel_auto_buy_allow_diamond: boolean;
+  travel_auto_guard_swap: boolean;
+  /** 自动收取好友赠来的明信片（重复卡会由服务端折成碎片，一并收下） */
+  travel_auto_claim_card: boolean;
+  /** 自动领取四川图鉴（卡册）进度达标但还没领的档位奖励 */
+  travel_auto_claim_book_progress: boolean;
+  /** 自动激活文创藏品（0→1 星，只激活不升星） */
+  travel_auto_activate_collection: boolean;
+  /** 自动邀请同游：只在出发后 60 分钟窗口内、且只邀请白名单里的好友 */
+  travel_auto_invite: boolean;
+  /** 自动接受同游邀请：只接受白名单里的好友，自己已在旅行中时不接受 */
+  travel_auto_accept_invite: boolean;
+  /** 自动邀请白名单（好友 uid；空列表=一个都不邀请，不是「全部」） */
+  travel_auto_invite_uids: string[];
+  /** 自动接受白名单（好友 uid；空列表=一个都不接受） */
+  travel_auto_accept_uids: string[];
+  /**
    * 巡田自动务农时跳过清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱 / 青蛙）。
    * 关掉自动清理后，这些道具会留在场上等农场主手动点燃，方便和朋友互动；
    * 但同种道具同时在场上限为 1，不清理就无法继续放置。
    */
   skip_auto_social_cleanup: boolean;
   show_manual_fertilizer: boolean;
-  // 以薯换福：领种子 / 分享 / 自动按好友收购价卖薯，数值项控制比价频率与分摊风险。
-  yishu_claim_seed: boolean;
-  yishu_share: boolean;
-  yishu_auto_sell: boolean;
-  /** 小铺收购提成（好友把蜜薯卖进你的铺子产生）到账后自动领。 */
-  yishu_claim_commission: boolean;
-  /** 好友铺子当天都收满时，把剩下的卖给自己铺子（不浪费已收获的蜜薯）。 */
-  yishu_sell_fallback_own: boolean;
-  /** 每次比价扫描的好友数量上限，好友越多单轮读请求越多。 */
-  yishu_scan_friend_limit: number;
-  /** 两次比价之间的最小间隔（分钟），间隔内复用上一轮结果。 */
-  yishu_scan_interval_minutes: number;
-  /** 背包蜜薯达到该数量才进入比价卖薯。 */
-  yishu_sell_min_count: number;
-  /**
-   * 到点之后才开始卖薯（"HH:MM"，空串 = 不限）。
-   * 不做精准卡点：过了这个时刻，之后每一轮自动任务（10 分钟）都会按原逻辑卖。
-   * 卖太早好友还没暴击、价格排后面；卖太晚高价铺子的额度又可能被别人吃满。
-   */
-  yishu_sell_after_time: string;
 }
 
 export interface IntervalConfig {

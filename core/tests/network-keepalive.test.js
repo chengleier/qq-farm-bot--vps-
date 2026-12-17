@@ -64,8 +64,8 @@ test('heartbeat request body reproduces the official capture byte for byte', asy
 });
 
 test('default client version has a release timestamp', () => {
-    assert.equal(DEFAULT_CLIENT_VERSION, '1.18.0.6_20261201');
-    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1796461158667);
+    assert.equal(DEFAULT_CLIENT_VERSION, '1.18.1.20_20261210');
+    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1797156300000);
 });
 
 test('newer timestamp wins when resolving the client version', () => {
@@ -168,6 +168,13 @@ test('a background only backlog is not reported as gateway pressure', () => {
     assert.equal(shouldLogRequestPressure([], 60000, 0), false);
 });
 
+test('a single queued request is normal serialization, not gateway pressure', () => {
+    const oneBackground = [{ requestClass: 'background' }, { requestClass: 'farm' }];
+
+    assert.equal(countBlockingQueuedRequests(oneBackground), 1);
+    assert.equal(shouldLogRequestPressure(oneBackground, 60000, 0), false, 'pending=1/queued=1 属常态，不刷告警');
+});
+
 test('undispatchable requests are reported once per throttle window', () => {
     const queue = [{ requestClass: 'background' }, { requestClass: 'farm' }, { requestClass: 'critical' }];
 
@@ -200,7 +207,7 @@ test('网关取证接线：流量计 / 停顿探针 / TCP 快照 / 心跳恢复 
     assert.match(network, /stallProbe\.tick\(\)/);
     // 心跳恢复事件与取证增强
     assert.match(network, /heartbeat_recovered/);
-    assert.match(network, /掉线前 60s 流量: /);
+    assert.match(network, /掉线前 60s 流量 /);
     assert.match(network, /stallProbe\.summary\(\)/);
     assert.match(network, /function formatTcpSnapshot/);
     // 内核层 keepalive

@@ -1,7 +1,19 @@
 import constellationCatalog from '../../activity-data/constellation-2026072701.json';
+import solarCalendar from '../../activity-data/solar-calendar.json';
+import { applySolarTermV2State, buildSolarTermV2Index } from './solar-term-state';
+import { buildSolarQuizView, normalizeSolarAnswerInput, pickSolarQuizTargets } from './solar-term-quiz';
 export {};
 
 type Int64Like = any;
+
+/**
+ * 节令名称、题目、答案都不在协议里：SolarTermInfo 虽然定义了 bytes name = 6，
+ * 但官方回包实际不填充该字段，靠它取名字整页只会退化成「节令 406」。
+ * 名称的唯一真源是从客户端缓存导出的 core/src/activity-data/solar-calendar.json。
+ */
+const SOLAR_TERM_NAMES: Map<number, string> = new Map(
+    ((solarCalendar as any)?.events || []).map((event: any) => [Number(event.id), String(event.name || '')]),
+);
 
 interface ConstellationStateIdentity {
     seasonId: string;
@@ -95,17 +107,30 @@ function createStellarActivityService(deps: any) {
         };
     }
 
-    function solarTermDto(term: any) {
+    function solarTermDto(term: any, v2Event: any = null) {
         if (!term) return null;
         const statusCode = int64String(term.status);
+        const id = int64String(term.term_id);
+        // 答题是 V2 日历才有的内容：题目、选项、今天是否还能答都在那边。
+        // 这里只下发用户自己判断所需的字段，题库答案（answerIndex）不出后端。
+        const quiz = v2Event ? buildSolarQuizView(v2Event) : null;
         return {
-            id: int64String(term.term_id),
-            name: bytesToText(term.name),
+            id,
+            // 配置表是权威名称，协议 name 只作补充：官方回包该字段为空，不能反过来等它。
+            name: SOLAR_TERM_NAMES.get(Number(id)) || bytesToText(term.name) || '',
             statusCode,
             canClaim: statusCode === '2',
+            // V1 的 status 只有一个已确证取值（2 = 可领取），「已领取」需要 V2 的 direct_claimed 校准；
+            // 取不到 V2 时保持 false，绝不用时间或猜测补出来。
+            claimed: false,
+            stateSource: 'protocol-v1' as const,
             startTime: int64String(term.begin_time),
             endTime: int64String(term.end_time),
             rewards: (Array.isArray(term.rewards) ? term.rewards : []).map(itemDto),
+            quiz: quiz || null,
+            quizRewards: quiz && Array.isArray(v2Event?.questionRewards)
+                ? v2Event.questionRewards.map(itemDto)
+                : [],
         };
     }
 
@@ -319,9 +344,36 @@ function createStellarActivityService(deps: any) {
         };
     }
 
-    function normalizeSolarTerms(reply: any) {
+    /**
+     * 读取 V2 节令日历，按节令 id 建索引。
+     * 读不到（未登录、版本不支持、网络失败）返回 null，调用方退回 V1 原判，不阻塞面板加载。
+     */
+    async function queryV2SolarTermEvents(): Promise<Map<number, any> | null> {
+        try {
+            const { getSolarCalendar } = require('../solar-calendar');
+            const calendar = await getSolarCalendar();
+            const events = Array.isArray(calendar?.events) ? calendar.events : [];
+            return new Map(events
+                .filter((event: any) => Number(event?.id) > 0)
+                .map((event: any) => [Number(event.id), event]));
+        } catch {
+            return null;
+        }
+    }
+
+    /** V2 事件表 → 领取状态表；同一份日历只读一次，答题与领取共用。 */
+    async function queryV2SolarTermStates(): Promise<Map<number, { canClaim: boolean; claimed: boolean }> | null> {
+        const events = await queryV2SolarTermEvents();
+        return events ? buildSolarTermV2Index(Array.from(events.values())) : null;
+    }
+
+    function normalizeSolarTerms(reply: any, v2Events: Map<number, any> | null = null) {
         const serverTime = int64Number(reply?.server_time);
-        const terms = (Array.isArray(reply?.terms) ? reply.terms : []).map(solarTermDto).filter(Boolean);
+        const v2States = v2Events ? buildSolarTermV2Index(Array.from(v2Events.values())) : null;
+        const terms = (Array.isArray(reply?.terms) ? reply.terms : [])
+            .map((term: any) => solarTermDto(term, v2Events?.get(Number(int64String(term?.term_id))) || null))
+            .filter(Boolean)
+            .map((term: any) => applySolarTermV2State(term, v2States));
         const currentTerm = terms.find((term: any) => {
             const start = Number(term.startTime);
             const end = Number(term.endTime);
@@ -532,7 +584,8 @@ function createStellarActivityService(deps: any) {
     }
 
     async function getCurrentSolarTerms() {
-        const solarTerms = normalizeSolarTerms(await querySolarTerms());
+        const [solarReply, v2Events] = await Promise.all([querySolarTerms(), queryV2SolarTermEvents()]);
+        const solarTerms = normalizeSolarTerms(solarReply, v2Events);
         const actions = buildActions(null, solarTerms);
         return { ...solarTerms, capabilities: { claimSolar: true }, actions };
     }
@@ -541,8 +594,11 @@ function createStellarActivityService(deps: any) {
         const seasonReply = await querySeason();
         const season = normalizeSeason(seasonReply);
         const solarResult = await settleRequest(querySolarTerms);
+        const v2Events = await queryV2SolarTermEvents();
         const shopResult = await settleRequest(() => queryShopFromSeason(seasonReply));
-        const solarTerms = solarResult.status === 'fulfilled' ? normalizeSolarTerms(solarResult.value) : null;
+        const solarTerms = solarResult.status === 'fulfilled'
+            ? normalizeSolarTerms(solarResult.value, v2Events)
+            : null;
         const shop = settledValue(shopResult);
         const constellationActivity = findSeasonActivity(seasonReply, CONSTELLATION_ACTIVITY_TYPE);
         const constellationIdentity = constellationActivity
@@ -800,27 +856,171 @@ function createStellarActivityService(deps: any) {
     async function claimSolarTerm(termId: string) {
         return serializeMutation(async () => {
             if (!/^[1-9]\d*$/.test(termId)) throw new Error('termId 必须是正十进制整数');
-            const solarReply = await querySolarTerms();
+            const [solarReply, v2Events] = await Promise.all([querySolarTerms(), queryV2SolarTermEvents()]);
             const term = (Array.isArray(solarReply?.terms) ? solarReply.terms : [])
                 .find((entry: any) => int64String(entry?.term_id) === termId);
             if (!term) throw new Error('服务端未发现指定节令');
-            if (int64String(term.status) !== '2') throw new Error('指定节令当前不可领取');
-    
-            const body = Buffer.from(types.ClaimSolarTermsRequest.encode(
-                types.ClaimSolarTermsRequest.create({ term_id: term.term_id })
-            ).finish());
-            const { body: replyBody } = await sendMsgAsync(
-                'gamepb.solartermspb.SolarTermsService',
-                'ClaimSolarTerms',
-                body
-            );
-            const reply = types.ClaimSolarTermsReply.decode(replyBody);
+
+            const v1Claimable: boolean = int64String(term.status) === '2';
+            const v2State = v2Events ? buildSolarTermV2Index(Array.from(v2Events.values())).get(Number(termId)) : undefined;
+            if (v2State) {
+                // V2 是现行客户端在用的接口，优先级高于 V1 的 status：先挡掉「已领取」再挡「未开放」。
+                if (v2State.claimed) throw new Error('该节令奖励已领取');
+                if (!v2State.canClaim) throw new Error('指定节令当前不可领取');
+            } else if (!v1Claimable) {
+                throw new Error('指定节令当前不可领取');
+            }
+
+            // V1 明确说可领取时仍走旧接口（保持既有行为）；V1 说不清而 V2 说可领取时用 V2 领取。
+            if (v1Claimable) {
+                const body = Buffer.from(types.ClaimSolarTermsRequest.encode(
+                    types.ClaimSolarTermsRequest.create({ term_id: term.term_id })
+                ).finish());
+                const { body: replyBody } = await sendMsgAsync(
+                    'gamepb.solartermspb.SolarTermsService',
+                    'ClaimSolarTerms',
+                    body
+                );
+                const reply = types.ClaimSolarTermsReply.decode(replyBody);
+                return {
+                    rewards: (Array.isArray(reply.rewards) ? reply.rewards : []).map(itemDto),
+                    term: solarTermDto(reply.term),
+                    snapshot: await getActivityCenterSnapshot(),
+                };
+            }
+
+            const { operateSolarCalendar } = require('../solar-calendar');
+            const result = await operateSolarCalendar('claim', { id: Number(termId) });
+            const refreshed = normalizeSolarTerms(await querySolarTerms(), await queryV2SolarTermEvents());
             return {
-                rewards: (Array.isArray(reply.rewards) ? reply.rewards : []).map(itemDto),
-                term: solarTermDto(reply.term),
+                rewards: (Array.isArray(result?.rewards) ? result.rewards : []).map((reward: any) => ({
+                    id: int64String(reward?.itemId),
+                    count: int64String(reward?.itemCount),
+                    name: String(reward?.itemName || ''),
+                    image: String(reward?.image || ''),
+                })),
+                term: refreshed.terms.find((entry: any) => String(entry.id) === termId) || null,
                 snapshot: await getActivityCenterSnapshot(),
             };
         });
+    }
+
+    /**
+     * 手工答题：用户在面板上自己选好选项后提交。
+     *
+     * 与 `answerSolarQuizzes` 走同一个动作和同一套服务端前置校验（`operateSolarCalendar('answer')`：
+     * 窗口开放、今天未答、选项未越界、未被标成错项、题目未变化），不另开绕过校验的捷径。
+     * 唯一的区别是选项来自用户，因此这里不做任何「猜答案」处理。
+     */
+    async function answerSolarTerm(termIdInput: unknown, optionIndexInput: unknown, expectedQuestionInput: unknown) {
+        const input = normalizeSolarAnswerInput({
+            termId: termIdInput,
+            optionIndex: optionIndexInput,
+            expectedQuestion: expectedQuestionInput,
+        });
+        if (!input.ok) throw new Error(input.reason || '答题参数无效');
+
+        return serializeMutation(async () => {
+            const { operateSolarCalendar } = require('../solar-calendar');
+            const result: any = await operateSolarCalendar('answer', {
+                id: input.termId,
+                optionIndex: input.optionIndex,
+                expectedQuestion: input.expectedQuestion,
+            });
+            const refreshed = normalizeSolarTerms(
+                await querySolarTerms(),
+                await queryV2SolarTermEvents(),
+            );
+            return {
+                correct: result?.correct !== false,
+                rewards: (Array.isArray(result?.rewards) ? result.rewards : []).map((reward: any) => ({
+                    id: int64String(reward?.itemId),
+                    count: int64String(reward?.itemCount),
+                    name: String(reward?.itemName || ''),
+                    image: String(reward?.image || ''),
+                })),
+                termId: String(input.termId),
+                // 答题会同时改变题奖与直接奖励的状态，直接把刷新后的节令表回给页面，避免用旧数据重绘。
+                solarTerms: refreshed,
+                actions: buildActions(null, refreshed),
+            };
+        });
+    }
+
+    /**
+     * 自动答题：只答题库里有明确答案、且答案没被服务端标成错项的题。
+     *
+     * 每天一次机会、答错当天作废（服务端 quiz_wrong_today），所以这里不猜：选题规则全部
+     * 交给 `pickSolarQuizTargets`，答案缺失或有冲突时一律跳过并记录原因。
+     */
+    async function answerSolarQuizzes(): Promise<any> {
+        const { getSolarCalendar, operateSolarCalendar } = require('../solar-calendar');
+        const calendar: any = await getSolarCalendar();
+        const { targets, skipped } = pickSolarQuizTargets(calendar?.events);
+        const answered: any[] = [];
+        const failed: any[] = [];
+        for (const target of targets) {
+            try {
+                // expectedQuestion 让服务端再校验一次题目，题换了就直接失败而不是答错。
+                const result: any = await operateSolarCalendar('answer', {
+                    id: target.id,
+                    optionIndex: target.optionIndex,
+                    expectedQuestion: target.question,
+                });
+                answered.push({
+                    id: String(target.id),
+                    name: target.name,
+                    correct: result?.correct !== false,
+                    rewards: Array.isArray(result?.rewards) ? result.rewards : [],
+                });
+            }
+            catch (e: any) {
+                failed.push({ id: String(target.id), name: target.name, reason: String(e?.message || e) });
+            }
+        }
+        return { answered, failed, skipped };
+    }
+
+    /**
+     * 自动领取：只处理服务端明确可领取（V2 窗口开放且未领）的节令。
+     *
+     * 面板的「可领取」与这里同一套判据，所以不会出现「页面说能领、后台不领」。
+     * 顺序上先答题再领取：答题本身带题奖，答完再读一次日历，领取的判据才是最新的。
+     * 同一时间可能挂两个节令（一个结束、一个开始），逐条独立处理：单条失败不影响其它条，
+     * 也不对已领取的重复提交。
+     */
+    async function claimClaimableSolarTerms(): Promise<any> {
+        // 答题失败（V2 查询异常、接口报错）不能拖累直接领取，单独兜住。
+        let answered: any[] = [];
+        let quizSkipped: any[] = [];
+        const failed: any[] = [];
+        try {
+            const quiz: any = await answerSolarQuizzes();
+            answered = Array.isArray(quiz?.answered) ? quiz.answered : [];
+            quizSkipped = Array.isArray(quiz?.skipped) ? quiz.skipped : [];
+            for (const item of Array.isArray(quiz?.failed) ? quiz.failed : []) {
+                failed.push({ ...item, stage: 'answer' });
+            }
+        }
+        catch (e: any) {
+            failed.push({ stage: 'answer', reason: String(e?.message || e) });
+        }
+
+        const snapshot: any = await getCurrentSolarTerms();
+        const claimable: any[] = (Array.isArray(snapshot?.terms) ? snapshot.terms : [])
+            .filter((term: any) => term?.canClaim === true);
+        const claimed: any[] = [];
+        for (const term of claimable) {
+            const termId = String(term?.id || '');
+            try {
+                const result: any = await claimSolarTerm(termId);
+                claimed.push({ id: termId, name: String(term?.name || ''), rewards: result?.rewards || [] });
+            }
+            catch (e: any) {
+                failed.push({ id: termId, name: String(term?.name || ''), reason: String(e?.message || e), stage: 'claim' });
+            }
+        }
+        return { claimableCount: claimable.length, claimed, answered, quizSkipped, failed };
     }
 
     function constellationFromSeasonReply(seasonReply: any) {
@@ -852,6 +1052,8 @@ function createStellarActivityService(deps: any) {
         exchangeStarSandGoods,
         lightConstellation,
         claimSolarTerm,
+        answerSolarTerm,
+        claimClaimableSolarTerms,
     };
 }
 

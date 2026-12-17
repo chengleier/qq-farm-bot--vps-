@@ -568,6 +568,25 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
+    app.get('/api/settings/wx-reconnect/status', (req: Request, res: Response) => {
+        try {
+            const accountId = getAccId(ctx, req);
+            const status = typeof ctx.provider.getWxRecoveryStatus === 'function'
+                ? ctx.provider.getWxRecoveryStatus(accountId)
+                : null;
+            res.json({ ok: true, data: status || {
+                enabled: false, bound: false, blocked: false, credentialReady: false,
+                pending: false, nextRunAt: 0, attempts: 0, failures: 0, expiresAt: 0,
+                lastSuccessAt: 0, provider: '', autoReconnect: false,
+                delayMinutes: DEFAULT_WX_KICKOUT_RELOGIN.delayMinutes,
+                dailyLimit: DEFAULT_WX_KICKOUT_RELOGIN.dailyLimit,
+                validUntil: DEFAULT_WX_KICKOUT_RELOGIN.validUntil,
+            } });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
     app.post('/api/settings/system-config', (req: Request, res: Response) => {
         try {
             const { serverUrl, clientVersion, wxClientVersion, platform, os, timeZone, deviceInfo } = req.body || {};

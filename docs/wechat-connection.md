@@ -1,5 +1,46 @@
 # 微信连接适配与掉线诊断
 
+## 2026-12-15 应用宝 / 手游助手回调 403 `-107`：设备身份改为本机导入
+
+上一版把 403 归因为“缺 guid 激活”，但实测随机 guid + 订阅网关注册仍会 `403 / -107 RC_NO_AUTH_ERR`。抓包复核后确认真正的前置条件：回调必须携带官方客户端在 `qrconnect` 之前就存在的整套 `qq.com` 设备 Cookie（`guid` / `yybClient-id` / `qimei36` / `_qimei_*` / `nutty_uuid` / `pgv_pvid` 等），且应用宝的 OAuth `state` 必须等于该 Cookie 的 `guid`。
+
+- 新增 `channels/device-identity.ts`：从 `core/data/wx-device-identity.json` 读设备身份（`WX_DEVICE_IDENTITY_FILE` 可覆盖路径）；无文件时随机生成并落盘，同一安装复用同一身份。文件含指纹，已在 `.gitignore`（`core/data/`）里，不入库、不打印。
+- 新增 `tools/wx-import-identity.cjs <har...>`：从用户自己抓的官方客户端 HAR 提取上述 Cookie 写入身份文件；仓库不内置任何真实指纹。
+- 新增 `channels/callback-probe.ts`：回调按 `app-official → web-minimal → web-referer → app-official-follow → web-no-state` 多形态探测，每次尝试都从同一份会话身份 Cookie 出发；诊断日志只记 Cookie 名与响应片段，不记值。
+- 抓包对齐的形态修正：完整 CEF UA（应用宝 `...YYBAppClient/5.10.8100.6910...`、手游助手 `...SYZSAppClient/6.10.7110.578...`）；二维码页 Referer 为宿主首页，回调/轮询 Referer 为微信授权页；回调不再发 `Ual-Access-*`；手游助手 `state` 改为 `(Math.random()*100).toFixed(14)`；轮询改 `lp.open.weixin.qq.com`，`last=404` 只在上一轮为「已扫未确认」时携带。
+- `service.ts`：扫码会话注入设备 Cookie 并保存渠道请求头；`-107` 转成「设备身份未通过校验，先运行 `tools/wx-import-identity.cjs`」，其它回调失败补 HTTP 状态与缺失字段。
+- 自检：`node tools/wx-login-livecheck.cjs appstore 150`（真实扫码，日志只打脱敏指纹）。
+
+## 2026-12-12 应用宝扫码链路修复（重新启用为默认渠道）
+
+此前 `pcyyb_oauth` 统一返回 `403 / -107`，被判定为授权入口关闭。逐项核对后确认 403 来自该 handler 的授权分支校验，缺任意一项即拒绝：
+
+1. **guid 激活**：扫码前须连 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe`（wss 主机是 `yybadaccessuse`，比 HTTP 接口域 `yybadaccess.3g.qq.com` 多一个 `use`），发 WebSocket PING 控制帧（opcode `0x09`，负载 `{"guid":"<guid>","type":2}`）并等到 PONG（opcode `0x0a`）；guid 为 32 位小写十六进制。
+2. **state 与 Cookie 一致**：`qrconnect` 与 `pcyyb_oauth` 的 `state` 必须等于请求携带的 `Cookie: guid`。
+3. **客户端 UA**：`YYBAppClient/5.10.8200.6949`。
+4. **Referer**：OAuth 回调需带 `Referer: https://open.weixin.qq.com/`。
+5. **scope Cookie 引号**：回调 `Set-Cookie: scope="snsapi_login,…"` 外层带双引号，解析时先去掉。
+
+实现落点：
+
+- 新增 `channels/ws.ts`：极简原生 TLS WebSocket（握手 + 单帧 + 等应答即断开），只服务扫码会话激活。
+- `channels/appstore.ts`：`newAppStoreGuid()` + `registerAppStoreGuid()`（测试可经 `guidRegistrar.current` 注入桩）；`buildOAuth` 改为异步，先注册 guid 再生成 OAuth 地址，`state` 即 guid；`exchange` 把 guid 写入会话 Cookie 并带桌面 UA 与微信 Referer，`providerData.guid` 随凭据留痕。
+- `channels/types.ts`：`ScanChannel.buildOAuth` 允许返回 Promise；`service.ts` 用 `await` 取 spec，并把「未收到 PONG」「state 校验失败」转成可操作提示。
+- `channels/http.ts`：`CookieJar.absorb` 对带双引号的 cookie 值先去引号再入库。
+- `registry.ts`：应用宝移出停用集合并设为默认，下拉顺序改为「应用宝 → 腾讯手游助手 → 雷电模拟器 → QQ 浏览器 → 腾讯电脑管家」；QQ 浏览器与腾讯电脑管家维持停用。
+- 渠道失败不再用「入口已关闭」的固定文案，改按阶段与错误形态给出提示。
+
+## 2026-12-11 扫码渠道改为多渠道
+
+- 应用宝 `pcyyb_oauth` 对任何 code 都返回 `HTTP 403 / -107`，扫码确认阶段必然失败；但 `pcyyb_get_wx_login_buffer_auth` 仍正常（正确签名 + 假 openid 返回 `-101 / 40001`），说明只是“扫码授权入口”被关，不是整条取码链路被封。
+- `core/src/services/wx-login/channels/` 新增渠道层：`buildOAuth()` 生成扫码入口，`exchange()` 把 code 换成 `loginBuffer`，`refresh()` 滚动长凭据。二维码轮询、MMTLS 取码仍复用原实现（`native-protocol.ts` 已按 `loginBuffer` 字段 3 使用宿主 AppID）。
+- 已接入五个渠道：应用宝（保留，默认标记不可用）、腾讯手游助手（默认）、QQ 浏览器、雷电模拟器、腾讯电脑管家。默认渠道可用环境变量 `WX_SCAN_CHANNEL` 覆盖，扫码弹窗也可手动切换。
+- 2026-12-11 真实扫码验收：**腾讯手游助手、雷电模拟器可用**；应用宝 403、QQ 浏览器授权失败、电脑管家真实凭据链路失败。三者统一在 `registry.ts` 的 `UNAVAILABLE` 里标记，`GET /api/wx-login/channels` 返回 `available:false`，`POST /api/wx-login/tasks` 对失效渠道直接 400，避免绕过界面置灰取一个必然失败的二维码。下拉顺序：腾讯手游助手 → 雷电模拟器 → 应用宝 → QQ 浏览器 → 腾讯电脑管家。
+- 凭据记录新增 `provider` / `hostAppId` / `providerData`（管家 `accountId/loginkey/clientGuid`、浏览器 `unionid` 等）。旧记录没有 `provider` 时按应用宝处理，不需要迁移。
+- 自动连回按渠道能力分派：手游助手走 `/v3/syzs_refresh_token` + `check_login`，QQ 浏览器走 PBProxy `RefreshToken`，管家走 `20042` 轮换 `loginkey`；雷电没有刷新接口，`describe().autoReconnect` 为 false，被踢后只提示重新扫码，不排程重试。
+- 雷电只签发票据、不回传微信身份，`openid` 由票据摘要派生（`ld:<16 hex>`），重扫会视为新账号；它也不参与自动连回。
+- 扫码接口新增 `GET /api/wx-login/channels`；`POST /api/wx-login/tasks` 接受 `channel`，响应带 `channel` / `channel_label` / `can_refresh`。
+
 ## 2026-11-26 微信被踢自动连回
 
 - 微信扫码确认后，后端把可续期的 `loginBuffer` / `refreshtoken` / `accesstoken` 写入 `data/wx-credentials.json`（文件 0600）；前端和 `accounts.json` 仍只接触一次性 Code。未绑定长凭据的旧账号仍按现有 Code 正常启动（含服务重启自动恢复与手动启动），只是自动连回不可用；重新扫码一次即可启用，凭据交接会校验 `refreshtoken`，缺它不会误报“已就绪”。
